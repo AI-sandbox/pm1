@@ -461,7 +461,7 @@ The code is released under the [MIT License](LICENSE), except for the third-part
 ```bibtex
 @inproceedings{pm1_2026,
   title     = {PM1: A Multimodal Foundation Model for Genomes, Phenotypes, and Images at Biobank Scale},
-  author    = {Thomassin, Christophe and Comajoan Cara, Mar{\c{c}}al and Geleta, Margarita and Bonet, David and Oriol Sabat, Benet and Mas Montserrat, Daniel and Ioannidis, Alexander G.},
+  author    = {Thomassin, Christophe and Comajoan Cara, Marçal and Geleta, Margarita and Bonet, David and Oriol Sabat, Benet and Mas Montserrat, Daniel and Ioannidis, Alexander G.},
   booktitle = {Advances in Neural Information Processing Systems},
   volume    = {39},
   year      = {2026}

@@ -108,7 +108,7 @@ All participant identifiers have the form `<dataset>_<id>` (e.g. `ukb_1234567`).
 
 #### Genotype: pathway selection with PascalX (`pm1/modalities/geno/gene_set/`)
 
-This step selects the pathways that become PM1's genotype tokens. It is optional: [`data/pm1_pathways.tsv`](data/pm1_pathways.tsv) is the paper's result (see [Pathway set](#pathway-set)). Run it to select pathways for your own targets or cohort.
+This step selects the pathways that become PM1's genotype tokens. You can also skip this step and use [`data/pm1_pathways.tsv`](data/pm1_pathways.tsv) which contains the paper's results (see [Pathway set](#pathway-set)).
 
 Steps:
 1. Run a GWAS for each target phenotype with [regenie](https://rgcgithub.github.io/regenie/), on the training split with age, sex and PCs 1–10 as covariates.
@@ -160,7 +160,9 @@ uv run python -m pm1.modalities.geno.gene_set.gene_annotation \
 
 Step (e) writes `gene_windows_50kb.tsv`, the gene annotation (`symbol, chr, start, end`) used below. Its pathway file has the same format as `data/pm1_pathways.tsv`.
 
-#### Genotype: genotype store (`pm1/modalities/geno/data/`)
+#### Genotype: Genotype store (`pm1/modalities/geno/data/`)
+
+The genotype store holds the genotypes of every pathway gene's SNPs (the gene ±50 kb) in one memory-mapped array, with 128 SNPs per gene (longer genes are center-cropped, shorter ones padded). The pathway autoencoder reads it as input, and PM1's genotype decoder uses it as its reconstruction target.
 
 Inputs:
 - per-chromosome plink2 `.pgen` files
@@ -181,10 +183,7 @@ uv run python -m pm1.modalities.geno.data.save_raw_pways \
 
 #### Phenotype: residualization and phenotype store (`pm1/modalities/pheno/preprocessing/`)
 
-These steps:
-- split the master file,
-- residualize every phenotype on age, sex and PCs 1–10 (5-fold out-of-fold on train; models fit on all of train for val/test),
-- pack the phenotype store that PM1 reconstructs and predicts.
+The phenotype store holds every participant's raw and residualized phenotype values in memory-mapped arrays; residualization regresses out age, sex and PCs 1–10, out-of-fold on the training split. The phenotype encoder trains on the residualized values, and PM1's phenotype decoder uses the store as its reconstruction and prediction target.
 
 ```bash
 # a) master phenotype file → {train,val,test}_pheno.csv (binary 1/2 → 0/1, continuous z-scored)

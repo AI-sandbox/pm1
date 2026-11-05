@@ -36,6 +36,29 @@ This repository contains the code to train PM1 on your own data:
 
 UK Biobank data and models trained on it cannot be redistributed (see [What's not included](#whats-not-included)).
 
+## Repository layout
+
+```
+pm1/
+  config.yml                    fusion model + pre-training + fine-tuning hyperparameters
+  pre_train.py                  stage 3: fusion pre-training
+  fine_tune.py                  stage 4: per-phenotype fine-tuning
+  evaluate_pheno_pm1.py         stage 5: evaluation across source-modality combinations
+  get_embeddings.py             stage 5: participant embeddings
+  pheno_mask_defaults.py        per-target phenotype categories hidden during fine-tuning
+  utils.py                      losses, masking, metrics, DDP helpers
+  fusion_model/                 PM1 model (fusion transformer, decoders), data loading, losses, samplers
+  modalities/
+    geno/                       gene_set/ (PascalX pathway selection), data/ (genotype store), model/, training/
+    pheno/                      preprocessing/ (splits, residualization, phenotype store), category autoencoder
+    img/                        RETFound + LoRA: encoder/, preprocessing/
+scripts/gene_set/               regenie step 1 / step 2 shell scripts
+benchmark/modalities/           baselines (linear/MLP/XGBoost, CNN, snpnet, MedGemma, ContIG)
+data/gbe_category_mapping.csv   phenotype → category mapping
+data/pm1_pathways.tsv           the 298 Reactome pathways used as genotype tokens
+results/                        raw outputs behind the benchmark table
+```
+
 ## Installation
 
 Dependencies are managed with [uv](https://docs.astral.sh/uv/) (Python ≥ 3.10; `.python-version` pins 3.12). From the repository root:
@@ -413,78 +436,6 @@ uv run python -m benchmark.modalities.multimodal.contig \
     --checkpoint <contig_pretraining_checkpoint> --images-dir <processed_retina_root> \
     --phenotypes <contig_phenotype_csv> --splits <sample_split_pickle>
 ```
-
-### Shipped results
-
-- `results/pm1_eval/exp_223/`: `evaluate_pheno_pm1` output for the 9 targets (`metrics_ft_<pheno_id>_test.json`), plus the paper model's `config.yaml`.
-- `results/baseline_eval/`: `baselines.py` output (`results_<modalities>_<model>_<mode>.json`).
-- `results/pheno_pred_competing.ipynb`: bootstrapped ROC-AUC for snpnet, MedGemma and ContIG. It is computed from sample-level predictions that can't be shipped, so the notebook keeps its outputs.
-- `results/sheet/pm1_benchmarks.{csv,xlsx}`: the assembled benchmark table.
-
-## Repository layout
-
-```
-pm1/
-  config.yml                    fusion model + pre-training + fine-tuning hyperparameters
-  pre_train.py                  stage 3: fusion pre-training
-  fine_tune.py                  stage 4: per-phenotype fine-tuning
-  evaluate_pheno_pm1.py         stage 5: evaluation across source-modality combinations
-  get_embeddings.py             stage 5: participant embeddings
-  pheno_mask_defaults.py        per-target phenotype categories hidden during fine-tuning
-  utils.py                      losses, masking, metrics, DDP helpers
-  fusion_model/                 PM1 model (fusion transformer, decoders), data loading, losses, samplers
-  modalities/
-    geno/                       gene_set/ (PascalX pathway selection), data/ (genotype store), model/, training/
-    pheno/                      preprocessing/ (splits, residualization, phenotype store), category autoencoder
-    img/                        RETFound + LoRA: encoder/, preprocessing/
-scripts/gene_set/               regenie step 1 / step 2 shell scripts
-benchmark/modalities/           baselines (linear/MLP/XGBoost, CNN, snpnet, MedGemma, ContIG)
-data/gbe_category_mapping.csv   phenotype → category mapping
-data/pm1_pathways.tsv           the 298 Reactome pathways used as genotype tokens
-results/                        raw outputs behind the benchmark table
-```
-
-## Phenotype category mapping
-
-[`data/gbe_category_mapping.csv`](data/gbe_category_mapping.csv) maps about 3,400 UK Biobank phenotype fields, by Global Biobank Engine ID, to one of 21 categories. Its columns are `gbe_id, gbe_name, category`. These categories define PM1's phenotype tokens.
-
-11 of the categories come from ICD-10 chapters; two of those chapters were split further because the data is more granular:
-
-| ICD-10 chapter | `category` value(s) |
-|---|---|
-| Diseases of the circulatory system | Cardiovascular |
-| Mental, Behavioral and Neurodevelopmental Disorders | Cognitive, Neurological / Psychiatric |
-| Diseases of the skin and subcutaneous tissue | Dermatological |
-| Endocrine, nutritional and metabolic diseases | Endocrine / Metabolic |
-| Diseases of the digestive system, including oral and dental disorders | Gastrointestinal |
-| Diseases of the blood and blood-forming organs and certain disorders involving the immune mechanism | Hematological, Immune |
-| Certain infectious and parasitic diseases | Infectious |
-| Diseases of the musculoskeletal system and connective tissue | Musculoskeletal |
-| Neoplasms | Oncology |
-| Diseases of the respiratory system | Respiratory |
-| Diseases of the eye and adnexa | Sensory |
-
-The other 10 categories don't come from ICD-10:
-- Renal / Urological, Reproductive / Developmental and Anthropometry are clinical categories that no ICD-10 chapter covers well.
-- Diet, Socioeconomic, Lifestyle / Behavior, Genetic / Family history and Physical environment cover non-diagnostic fields.
-
-## Pathway set
-
-[`data/pm1_pathways.tsv`](data/pm1_pathways.tsv) lists the 298 [Reactome](https://reactome.org) pathways that make up PM1's genotype tokens. It covers 3,585 genes. Genes with no annotation or no SNPs are dropped when the genotype store is built; in the paper this was one gene (`RASA4`), leaving 3,584. Row order is the token order. The file has these columns:
-
-| Column | Content |
-|---|---|
-| `pathway` | Reactome stable ID (e.g. `R-HSA-8964043`) |
-| `name` | Reactome pathway name |
-| `phenos` | target phenotypes (GBE IDs) for which the pathway was selected |
-| `p_list` | PascalX pathway p-value for each phenotype in `phenos` |
-| `genes` | member genes (HGNC symbols) |
-| `n_phenos` | number of phenotypes in `phenos` |
-
-**How the pathways were selected:**
-1. Start from human Reactome pathways (`R-HSA-*`) with 2–300 genes.
-2. Score them with [PascalX](https://github.com/BergmannLab/PascalX) on UK Biobank GWAS summary statistics for each of the nine target phenotypes.
-3. Keep a pathway if p ≤ 0.01 for at least one target.
 
 ## Data availability
 

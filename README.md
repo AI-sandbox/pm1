@@ -2,7 +2,7 @@
 
 Code for **PM1: A Multimodal Foundation Model for Genomes, Phenotypes, and Images at Biobank Scale** (NeurIPS 2026).
 
-PM1 learns patient-level representations from genotypes (G), clinical phenotypes (P) and retinal fundus images (I). Frozen modality encoders turn each modality into tokens: 298 pathway tokens, 21 phenotype-category tokens and 2 × 16 retinal tile tokens. A 32-layer transformer fuses these tokens. It is pre-trained with masked reconstruction through modality decoders and a missingness-invariant contrastive loss on the CLS token, then fine-tuned per target phenotype. The model works with any subset of modalities.
+PM1 learns patient-level representations from genotypes (G), clinical phenotypes (P) and retinal fundus images (I). Frozen modality encoders embed each modality into interpretable tokens (genotype: 298 pathway tokens, phenotype: 21 ICD10-inspired clinical phenotype tokens, and image: 2 × 16 retinal tile tokens). A transformer backbone fuses these tokens into a patient-level embedding space. PM1 is pre-trained with masked reconstruction through modality decoders and a missingness-invariant contrastive loss on the CLS token, then fine-tuned on cross-modal prediction. The model works with any subset of modalities.
 
 <p align="center"><img src="assets/pm1_overview.png" alt="PM1 overview: frozen modality encoders feed a transformer fusion model with a CLS token; modality decoders reconstruct each modality (L_MLM) and the CLS token is trained contrastively (L_CL)." width="900"></p>
 

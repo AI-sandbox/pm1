@@ -138,7 +138,7 @@ UK Biobank data is available through an access application at <https://www.ukbio
 
 ## License
 
-The code is released under the [MIT License](LICENSE). The RETFound / MAE model code in `pm1/modalities/img/encoder/` keeps its original license ([CC BY-NC 4.0](pm1/modalities/img/encoder/retfound/LICENSE)).
+The code is released under the [MIT License](LICENSE). The RETFound / MAE model code in `pm1/modalities/img/encoder/` is licensed under [CC BY-NC 4.0](pm1/modalities/img/encoder/retfound/LICENSE).
 
 ## Citation
 

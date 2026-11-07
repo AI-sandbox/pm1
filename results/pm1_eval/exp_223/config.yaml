@@ -1,0 +1,163 @@
+geno:
+  id: "geno"
+  seq_len: 298 
+  d_emb: 128
+  mask_prob: 0.5
+  imputation_val: 0.0
+  raw_dtype: "int32"
+  emb_dtype: "float16"
+  emb_load_mode: "mmap"
+  raw_load_mode: "mmap"
+pheno:
+  id: "pheno"
+  seq_ids: [
+    "anthropometry", "cardiovascular", "cognitive", "dermatological", "diet",
+    "endocrine_metabolic", "gastrointestinal", "genetic_family_history", "hematological",
+    "immune", "infectious", "lifestyle_behavior", "musculoskeletal",
+    "neurological_psychiatric", "oncology", "physical_environment", "renal_urological",
+    "reproductive_developmental", "respiratory", "sensory", "socioeconomic"
+  ]
+  raw_seq_len: 1
+  d_mod: [3409]
+  d_emb: 64
+  mask_prob: 0.5
+  imputation_val: 0.0
+  raw_dtype: "float64"
+  emb_dtype: "float16"
+  emb_load_mode: "mmap"
+  raw_load_mode: "mmap"
+img:
+  id: "img"
+  seq_ids: ['left_r00c00', 'left_r00c01', 'left_r00c02', 'left_r00c03', 'left_r01c00', 'left_r01c01', 'left_r01c02', 'left_r01c03', 'left_r02c00', 'left_r02c01', 'left_r02c02', 'left_r02c03', 'left_r03c00', 'left_r03c01', 'left_r03c02', 'left_r03c03', 'right_r00c00', 'right_r00c01', 'right_r00c02', 'right_r00c03', 'right_r01c00', 'right_r01c01', 'right_r01c02', 'right_r01c03', 'right_r02c00', 'right_r02c01', 'right_r02c02', 'right_r02c03', 'right_r03c00', 'right_r03c01', 'right_r03c02', 'right_r03c03']
+  raw_seq_ids: ["left", "right"]
+  d_mod: [[3, 224, 224], [3, 224, 224]]
+  d_emb: 1024
+  mask_prob: 0.5
+  imputation_val: 0.0
+  raw_dtype: "float16"
+  emb_dtype: "float16"
+  emb_load_mode: "mmap"
+  raw_load_mode: "mmap"
+
+pm1:
+  n_genes: 3584  
+  fusion_cfg:
+    d_model: 256
+    nhead: 8
+    num_layers: 32
+    d_mlp_mult: 4
+    act: "relu"    # {relu, gelu}
+    input_noise_std: 0.08 # ±8 % noise
+    input_dropout_p: 0.1
+    corruption_probs: {none: 0.0, noise: 0.0, dropout: 1.0, both: 0.0}
+    use_cls: true
+    use_mod_embed: false
+  geno_decoder:
+    n_genes: 3584
+    n_pways: 298 
+    d_g: 128
+    d_zg: 128
+    d_zp: 128
+    d_snp: 128
+    nheads: 8
+    p_drop: 0.1
+    p_drop_snp: 0.1
+    p_drop_gene: 0.1
+    n_classes: 2
+    n_g2p_layers: 1
+    n_p2g_layers: 1
+    n_snp_layers: 1
+    pos_emb_type: "learned"
+  pheno_decoder:
+    n_depth: 5
+    n_multiples: 0
+  img_decoder:
+    patch: 16
+    d_dec: 256
+    depth: 3
+    n_heads: 4
+    mlp_ratio: 2.0
+    dropout: 0.0
+    refine: true
+    refine_ch: 32
+    refine_blocks: 1
+  freeze_fusion: false
+
+training:
+  ukb_only: true
+  debug: false
+  monitor: true
+  use_amp: true
+  balance_pheno: true
+  max_pheno_weight: 25.0
+  early_stopping_patience: 25
+  early_stopping_min_delta: 0.001 # as share of loss
+  resume_from_ckpt: false
+  preinit_decoder: true
+  standardize_embeddings: false
+  epochs: 200
+  loader_batch_size: 16
+  loader_num_workers: 2
+  loader_prefetch_factor: 1
+  prestart_loader_workers: true
+  optimizer:
+    algorithm: AdamW
+    lr_main: 1.0e-4
+    # decoder-specific lr
+    lr_geno_decoder: 5.0e-6 #5.0e-6
+    lr_pheno_decoder: 5.0e-6 #5.0e-6
+    lr_img_decoder: 5.0e-6 #5.0e-6
+    # lr_encoders:  5.0e-5 # geno / pheno / img encoders (incl. decoders)
+    weight_decay: 1.0e-5
+    nus: [0.7, 1.0]
+  scheduler: 
+    method: "cosine"
+    decoder_warmup: 0
+    ## cosine
+    warmup_epochs: 10 # linear warm-up -> stabilises early training
+    warmup_start_factor: 0.1 # LR starts at 10 % of base LR and ramps to 100 %
+    eta_min: 1.0e-6 # final LR floor (prevents LR from reaching exactly zero)
+    ## plateau:
+    factor: 0.5
+    patience: 5
+    threshold: 0.0001
+    mode: "rel"
+    ## step
+    step_size: 10
+    gamma: 0.8
+  cl:
+    use_cl: true
+    lambda: 1.0 # weighting factor vs. reconstruction
+    tau: 0.1 # temp in softmax of InfoNCE
+    init_bias: -10.0
+    warmup_epochs: 0
+    ramp_epochs: 0
+    min_modalities: 2
+    n_resample_two: 2   # 3 total deterministic subset views for 2-mod samples
+    n_resample_three: 6 # 7 total deterministic subset views for 3-mod samples
+    sequence_drop_prob: 0.1 # drop visible sequence tokens in CL subset views
+  mask_mode: "per_sequence" # "per_modality_balanced", "per_sequence", "per_modality"
+  always_mask_recon: false # ablation: reconstruct loss over every present position instead of a sampled subset
+  loss_weights:  {geno: 0.5, pheno: 5.0, img: 1.0}
+  grad_clip: 2.0  # max-norm gradient clipping
+  val_scheduler: 1   # save every epoch
+  geno_ord_class_weights: [2.657, 9.312]
+  geno_abs_class_weights: [1.376, 5.65, 10.309]
+
+fine_tune:
+  epochs: 100
+  patience: 5
+  batch_size: 128
+  pheno_loss_mode: "bce"   # "bce" (binary cross-entropy) or "mse" (residual regression)
+  p_drop_covar: 0.0        # probability of zeroing the covariate logit during training
+  p_drop_geno: 0.1         # probability of masking each geno sequence as missing (training only)
+  p_drop_pheno: 0.2        # probability of masking each pheno sequence as missing (training only)
+  p_drop_img: 0.1          # probability of masking each img sequence as missing (training only)
+  lr_fusion: 5.0e-5        # LR for the fusion transformer backbone
+  lr_head: 1.0e-4          # LR for the decoder / prediction head (typically higher than backbone)
+
+  source_mode_probs: "geno_only:1,img_only:1,img_geno:1,pheno_only:1,geno_pheno:1,img_pheno:1,full:1"
+
+  source_mode_curriculum: false
+  curriculum_unimodal_frac: 0.2  # fraction of epochs in pure unimodal phase
+  curriculum_bimodal_frac: 0.4   # fraction of epochs over which bimodal modes ramp in

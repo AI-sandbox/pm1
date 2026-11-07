@@ -1,0 +1,1 @@
+from .fusion_dataset import ModalityConfig

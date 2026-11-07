@@ -1,0 +1,569 @@
+[
+  {
+    "phenotype": "Macular Degeneration",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.82,
+    "auc_ci_lo": 0.757,
+    "auc_ci_hi": 0.873
+  },
+  {
+    "phenotype": "Macular Degeneration",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.5,
+    "auc_ci_lo": 0.5,
+    "auc_ci_hi": 0.5
+  },
+  {
+    "phenotype": "Macular Degeneration",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.466,
+    "auc_ci_lo": 0.403,
+    "auc_ci_hi": 0.497
+  },
+  {
+    "phenotype": "Macular Degeneration",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.82,
+    "auc_ci_lo": 0.761,
+    "auc_ci_hi": 0.875
+  },
+  {
+    "phenotype": "Macular Degeneration",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.732,
+    "auc_ci_lo": 0.553,
+    "auc_ci_hi": 0.877
+  },
+  {
+    "phenotype": "Macular Degeneration",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.512,
+    "auc_ci_lo": 0.393,
+    "auc_ci_hi": 0.635
+  },
+  {
+    "phenotype": "Macular Degeneration",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.66,
+    "auc_ci_lo": 0.512,
+    "auc_ci_hi": 0.789
+  },
+  {
+    "phenotype": "Diabetic Eye Disease",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.97,
+    "auc_ci_lo": 0.965,
+    "auc_ci_hi": 0.977
+  },
+  {
+    "phenotype": "Diabetic Eye Disease",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.589,
+    "auc_ci_lo": 0.548,
+    "auc_ci_hi": 0.626
+  },
+  {
+    "phenotype": "Diabetic Eye Disease",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.533,
+    "auc_ci_lo": 0.494,
+    "auc_ci_hi": 0.568
+  },
+  {
+    "phenotype": "Diabetic Eye Disease",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.971,
+    "auc_ci_lo": 0.965,
+    "auc_ci_hi": 0.977
+  },
+  {
+    "phenotype": "Diabetic Eye Disease",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.952,
+    "auc_ci_lo": 0.908,
+    "auc_ci_hi": 0.981
+  },
+  {
+    "phenotype": "Diabetic Eye Disease",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.487,
+    "auc_ci_lo": 0.407,
+    "auc_ci_hi": 0.561
+  },
+  {
+    "phenotype": "Diabetic Eye Disease",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.931,
+    "auc_ci_lo": 0.877,
+    "auc_ci_hi": 0.961
+  },
+  {
+    "phenotype": "Glaucoma",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.814,
+    "auc_ci_lo": 0.797,
+    "auc_ci_hi": 0.833
+  },
+  {
+    "phenotype": "Glaucoma",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.542,
+    "auc_ci_lo": 0.516,
+    "auc_ci_hi": 0.566
+  },
+  {
+    "phenotype": "Glaucoma",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.548,
+    "auc_ci_lo": 0.515,
+    "auc_ci_hi": 0.58
+  },
+  {
+    "phenotype": "Glaucoma",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.804,
+    "auc_ci_lo": 0.786,
+    "auc_ci_hi": 0.824
+  },
+  {
+    "phenotype": "Glaucoma",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.763,
+    "auc_ci_lo": 0.719,
+    "auc_ci_hi": 0.806
+  },
+  {
+    "phenotype": "Glaucoma",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.563,
+    "auc_ci_lo": 0.512,
+    "auc_ci_hi": 0.615
+  },
+  {
+    "phenotype": "Glaucoma",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.749,
+    "auc_ci_lo": 0.705,
+    "auc_ci_hi": 0.79
+  },
+  {
+    "phenotype": "Cataract",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.712,
+    "auc_ci_lo": 0.696,
+    "auc_ci_hi": 0.725
+  },
+  {
+    "phenotype": "Cataract",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.509,
+    "auc_ci_lo": 0.493,
+    "auc_ci_hi": 0.525
+  },
+  {
+    "phenotype": "Cataract",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.546,
+    "auc_ci_lo": 0.526,
+    "auc_ci_hi": 0.564
+  },
+  {
+    "phenotype": "Cataract",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.711,
+    "auc_ci_lo": 0.698,
+    "auc_ci_hi": 0.725
+  },
+  {
+    "phenotype": "Cataract",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.687,
+    "auc_ci_lo": 0.654,
+    "auc_ci_hi": 0.718
+  },
+  {
+    "phenotype": "Cataract",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.553,
+    "auc_ci_lo": 0.519,
+    "auc_ci_hi": 0.586
+  },
+  {
+    "phenotype": "Cataract",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.679,
+    "auc_ci_lo": 0.65,
+    "auc_ci_hi": 0.71
+  },
+  {
+    "phenotype": "Heart Failure",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.921,
+    "auc_ci_lo": 0.911,
+    "auc_ci_hi": 0.932
+  },
+  {
+    "phenotype": "Heart Failure",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.5,
+    "auc_ci_lo": 0.5,
+    "auc_ci_hi": 0.5
+  },
+  {
+    "phenotype": "Heart Failure",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.533,
+    "auc_ci_lo": 0.498,
+    "auc_ci_hi": 0.568
+  },
+  {
+    "phenotype": "Heart Failure",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.921,
+    "auc_ci_lo": 0.911,
+    "auc_ci_hi": 0.932
+  },
+  {
+    "phenotype": "Heart Failure",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.919,
+    "auc_ci_lo": 0.877,
+    "auc_ci_hi": 0.953
+  },
+  {
+    "phenotype": "Heart Failure",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.512,
+    "auc_ci_lo": 0.438,
+    "auc_ci_hi": 0.588
+  },
+  {
+    "phenotype": "Heart Failure",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.907,
+    "auc_ci_lo": 0.861,
+    "auc_ci_hi": 0.946
+  },
+  {
+    "phenotype": "Ischaemic Stroke",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.787,
+    "auc_ci_lo": 0.765,
+    "auc_ci_hi": 0.808
+  },
+  {
+    "phenotype": "Ischaemic Stroke",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.501,
+    "auc_ci_lo": 0.471,
+    "auc_ci_hi": 0.528
+  },
+  {
+    "phenotype": "Ischaemic Stroke",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.481,
+    "auc_ci_lo": 0.434,
+    "auc_ci_hi": 0.525
+  },
+  {
+    "phenotype": "Ischaemic Stroke",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.787,
+    "auc_ci_lo": 0.764,
+    "auc_ci_hi": 0.81
+  },
+  {
+    "phenotype": "Ischaemic Stroke",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.703,
+    "auc_ci_lo": 0.632,
+    "auc_ci_hi": 0.768
+  },
+  {
+    "phenotype": "Ischaemic Stroke",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.501,
+    "auc_ci_lo": 0.428,
+    "auc_ci_hi": 0.574
+  },
+  {
+    "phenotype": "Ischaemic Stroke",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.698,
+    "auc_ci_lo": 0.626,
+    "auc_ci_hi": 0.76
+  },
+  {
+    "phenotype": "Heart Attack",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.821,
+    "auc_ci_lo": 0.811,
+    "auc_ci_hi": 0.831
+  },
+  {
+    "phenotype": "Heart Attack",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.521,
+    "auc_ci_lo": 0.506,
+    "auc_ci_hi": 0.537
+  },
+  {
+    "phenotype": "Heart Attack",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.514,
+    "auc_ci_lo": 0.487,
+    "auc_ci_hi": 0.542
+  },
+  {
+    "phenotype": "Heart Attack",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.821,
+    "auc_ci_lo": 0.81,
+    "auc_ci_hi": 0.832
+  },
+  {
+    "phenotype": "Heart Attack",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.793,
+    "auc_ci_lo": 0.754,
+    "auc_ci_hi": 0.828
+  },
+  {
+    "phenotype": "Heart Attack",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.54,
+    "auc_ci_lo": 0.489,
+    "auc_ci_hi": 0.586
+  },
+  {
+    "phenotype": "Heart Attack",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.785,
+    "auc_ci_lo": 0.745,
+    "auc_ci_hi": 0.82
+  },
+  {
+    "phenotype": "Dementia",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.755,
+    "auc_ci_lo": 0.667,
+    "auc_ci_hi": 0.842
+  },
+  {
+    "phenotype": "Dementia",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.745,
+    "auc_ci_lo": 0.663,
+    "auc_ci_hi": 0.827
+  },
+  {
+    "phenotype": "Dementia",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.567,
+    "auc_ci_lo": 0.562,
+    "auc_ci_hi": 0.573
+  },
+  {
+    "phenotype": "Dementia",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.854,
+    "auc_ci_lo": 0.796,
+    "auc_ci_hi": 0.91
+  },
+  {
+    "phenotype": "Dementia",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.859,
+    "auc_ci_lo": 0.711,
+    "auc_ci_hi": 0.999
+  },
+  {
+    "phenotype": "Dementia",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.671,
+    "auc_ci_lo": 0.633,
+    "auc_ci_hi": 0.721
+  },
+  {
+    "phenotype": "Dementia",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.935,
+    "auc_ci_lo": 0.863,
+    "auc_ci_hi": 1
+  },
+  {
+    "phenotype": "Alzheimer's Disease",
+    "modality": "p",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.798,
+    "auc_ci_lo": 0.74,
+    "auc_ci_hi": 0.849
+  },
+  {
+    "phenotype": "Alzheimer's Disease",
+    "modality": "g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.702,
+    "auc_ci_lo": 0.635,
+    "auc_ci_hi": 0.769
+  },
+  {
+    "phenotype": "Alzheimer's Disease",
+    "modality": "i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.492,
+    "auc_ci_lo": 0.339,
+    "auc_ci_hi": 0.571
+  },
+  {
+    "phenotype": "Alzheimer's Disease",
+    "modality": "p+g",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.841,
+    "auc_ci_lo": 0.788,
+    "auc_ci_hi": 0.886
+  },
+  {
+    "phenotype": "Alzheimer's Disease",
+    "modality": "p+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.742,
+    "auc_ci_lo": 0.546,
+    "auc_ci_hi": 0.912
+  },
+  {
+    "phenotype": "Alzheimer's Disease",
+    "modality": "g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.512,
+    "auc_ci_lo": 0.253,
+    "auc_ci_hi": 0.768
+  },
+  {
+    "phenotype": "Alzheimer's Disease",
+    "modality": "p+g+i",
+    "model": "linear_l1",
+    "agg_method": "concat",
+    "auc": 0.632,
+    "auc_ci_lo": 0.4,
+    "auc_ci_hi": 0.843
+  }
+]

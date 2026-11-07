@@ -1,0 +1,65 @@
+{
+  "I->P": {
+    "test/pheno/covar_pred_acc": 0.9965848326683044,
+    "test/pheno/pred_only_rocauc": 0.6926269008352965,
+    "test/pheno/covar_pred_rocauc": 0.7630113514671235,
+    "test/pheno/pred_only_rocauc_ci_lo": 0.546360759859223,
+    "test/pheno/pred_only_rocauc_ci_hi": 0.8248900980791791,
+    "test/pheno/covar_pred_rocauc_ci_lo": 0.6432623807321809,
+    "test/pheno/covar_pred_rocauc_ci_hi": 0.8701240194431014
+  },
+  "G->P": {
+    "test/pheno/covar_pred_acc": 0.9987815618515015,
+    "test/pheno/pred_only_rocauc": 0.6868087447239623,
+    "test/pheno/covar_pred_rocauc": 0.7588814509901824,
+    "test/pheno/pred_only_rocauc_ci_lo": 0.6052755328912865,
+    "test/pheno/pred_only_rocauc_ci_hi": 0.7604478150499661,
+    "test/pheno/covar_pred_rocauc_ci_lo": 0.6826453178192744,
+    "test/pheno/covar_pred_rocauc_ci_hi": 0.8276053730620678
+  },
+  "P'->P": {
+    "test/pheno/covar_pred_acc": 0.9987815618515015,
+    "test/pheno/pred_only_rocauc": 0.9371298790647986,
+    "test/pheno/covar_pred_rocauc": 0.9271961234549264,
+    "test/pheno/pred_only_rocauc_ci_lo": 0.9125297248427625,
+    "test/pheno/pred_only_rocauc_ci_hi": 0.9584632585613615,
+    "test/pheno/covar_pred_rocauc_ci_lo": 0.8955962814739544,
+    "test/pheno/covar_pred_rocauc_ci_hi": 0.9519568265824302
+  },
+  "I+G->P": {
+    "test/pheno/covar_pred_acc": 0.9965848326683044,
+    "test/pheno/pred_only_rocauc": 0.6981018419361747,
+    "test/pheno/covar_pred_rocauc": 0.7646444634825444,
+    "test/pheno/pred_only_rocauc_ci_lo": 0.5706035495400718,
+    "test/pheno/pred_only_rocauc_ci_hi": 0.8246772727272728,
+    "test/pheno/covar_pred_rocauc_ci_lo": 0.642962849158495,
+    "test/pheno/covar_pred_rocauc_ci_hi": 0.8734769264930747
+  },
+  "G+P'->P": {
+    "test/pheno/covar_pred_acc": 0.9987815618515015,
+    "test/pheno/pred_only_rocauc": 0.9059337643186002,
+    "test/pheno/covar_pred_rocauc": 0.9179717663041901,
+    "test/pheno/pred_only_rocauc_ci_lo": 0.8756638095585141,
+    "test/pheno/pred_only_rocauc_ci_hi": 0.9332247467524355,
+    "test/pheno/covar_pred_rocauc_ci_lo": 0.8900934958859041,
+    "test/pheno/covar_pred_rocauc_ci_hi": 0.9450616561634944
+  },
+  "I+P'->P": {
+    "test/pheno/covar_pred_acc": 0.9965848326683044,
+    "test/pheno/pred_only_rocauc": 0.8403566074105804,
+    "test/pheno/covar_pred_rocauc": 0.8641572071107303,
+    "test/pheno/pred_only_rocauc_ci_lo": 0.7656472489382486,
+    "test/pheno/pred_only_rocauc_ci_hi": 0.9120242389897673,
+    "test/pheno/covar_pred_rocauc_ci_lo": 0.7739290427242419,
+    "test/pheno/covar_pred_rocauc_ci_hi": 0.9326295346990041
+  },
+  "I+G+P'->P": {
+    "test/pheno/covar_pred_acc": 0.9965848326683044,
+    "test/pheno/pred_only_rocauc": 0.8413003319768687,
+    "test/pheno/covar_pred_rocauc": 0.8557774684086528,
+    "test/pheno/pred_only_rocauc_ci_lo": 0.7403532816466343,
+    "test/pheno/pred_only_rocauc_ci_hi": 0.9246779477779848,
+    "test/pheno/covar_pred_rocauc_ci_lo": 0.7455258550530399,
+    "test/pheno/covar_pred_rocauc_ci_hi": 0.9481881826943671
+  }
+}

@@ -1,0 +1,62 @@
+# Pathway autoencoder config. Values are the ones used for the paper run (exp202,
+# `--model_type ae --pheno_aux True`, 2 GPUs -> effective batch size 2 x 16).
+model:
+  n_genes: 3584 # number of genes in raw_gene_data.pkl / GENO_DATA_PATH (data-dependent)
+  n_pways: 298  # number of rows in the pathway TSV (data-dependent)
+  d_g: 128      # SNPs per gene (center crop / pad); must match d_g used in save_raw_pways
+  d_zg: 128
+  d_zp: 128     # per-pathway embedding dim (PM1 geno d_emb)
+  d_snp: 128
+  nheads: 1
+  p_drop: 0.2
+  p_drop_snp: 0.2
+  p_drop_gene: 0.2
+  n_classes: 2
+  n_g2p_layers: 1
+  n_p2g_layers: 1
+  n_snp_layers: 1
+  pos_emb_type: "learned"
+
+training:
+  epochs: 200
+  batch_size: 16
+  early_stopping_patience: 10
+  max_norm: 1.0
+  mixed_precision: true
+  num_workers: 2
+  prefetch_factor: 1
+  max_pheno_weight: 10.0
+  upsample_cases: false
+  pheno_weights: true
+  aux_loss_on_rel_pways: true
+  covar_drop_p: 0.5
+  geno_loss_type: "ordinal"  # "ordinal" or "ce"
+  pheno_aux_loss_type: "covar-aware"  # "covar-aware" (BCE on fused logits) or "resid" (MSE on residualized labels)
+
+  optimizer:
+    lr: 1.0e-4
+    wdecay: 1.0e-4
+    betas: [0.9, 0.999]
+    head_lr_scale: .1
+    head_wd_scale: 10.0
+
+  scheduler:
+    type: "cosine"   # step | cosine
+    step: 10
+    gamma: 0.8
+    t_max: 200     # epochs for cosine
+    eta_min: 0.0
+
+  beta_scheduler:  # KL weight, only used with --model_type vae
+    max: 0.0001
+    warmup_epochs: 0
+    ramp_epochs: 0
+
+  lambda_scheduler:  # weight of the auxiliary phenotype loss (with --pheno_aux True)
+    max: 0.1
+    warmup_epochs: 0
+    ramp_epochs: 20  # increase linearly from 0 to max over the first 20 epochs
+
+stats:
+  ord_class_weights: [2.657, 9.312]
+  abs_class_weights: [1.376, 5.65, 10.309] # 1 / 0.727, 1 / 0.177, 1 / 0.097

@@ -1,6 +1,6 @@
 # PM1
 
-Code for **[PM1: A Multimodal Foundation Model for Genomes, Phenotypes, and Images at Biobank Scale](https://arxiv.org/abs/2612.12226)** (arXiv:2612.12226, DOI: [10.48550/arXiv.2612.12226](https://doi.org/10.48550/arXiv.2612.12226)).
+Code for **[PM1: A Multimodal Foundation Model for Genomes, Phenotypes, and Images at Biobank Scale](https://arxiv.org/abs/2612.12226)** (NeurIPS'26, DOI: [10.48550/arXiv.2612.12226](https://doi.org/10.48550/arXiv.2612.12226)).
 
 PM1 learns patient-level representations from genotypes (G), clinical phenotypes (P) and retinal fundus images (I). Frozen modality encoders embed each modality into interpretable tokens (genotype: 298 pathway tokens, phenotype: 21 ICD10-inspired clinical phenotype tokens, and image: 2 × 16 retinal tile tokens). A transformer backbone fuses these tokens into a patient-level embedding space. PM1 is pre-trained with masked reconstruction through modality decoders and a missingness-invariant contrastive loss on the CLS token, then fine-tuned on cross-modal prediction. The model works with any subset of modalities.
 

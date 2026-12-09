@@ -1,6 +1,6 @@
 # PM1
 
-Code for **PM1: A Multimodal Foundation Model for Genomes, Phenotypes, and Images at Biobank Scale** (NeurIPS 2026).
+Code for **[PM1: A Multimodal Foundation Model for Genomes, Phenotypes, and Images at Biobank Scale](https://arxiv.org/abs/2612.12226)** (arXiv:2612.12226, DOI: [10.48550/arXiv.2612.12226](https://doi.org/10.48550/arXiv.2612.12226)).
 
 PM1 learns patient-level representations from genotypes (G), clinical phenotypes (P) and retinal fundus images (I). Frozen modality encoders embed each modality into interpretable tokens (genotype: 298 pathway tokens, phenotype: 21 ICD10-inspired clinical phenotype tokens, and image: 2 × 16 retinal tile tokens). A transformer backbone fuses these tokens into a patient-level embedding space. PM1 is pre-trained with masked reconstruction through modality decoders and a missingness-invariant contrastive loss on the CLS token, then fine-tuned on cross-modal prediction. The model works with any subset of modalities.
 
@@ -143,11 +143,14 @@ The code is released under the [MIT License](LICENSE). The RETFound / MAE model 
 ## Citation
 
 ```bibtex
-@inproceedings{pm1_2026,
-  title     = {PM1: A Multimodal Foundation Model for Genomes, Phenotypes, and Images at Biobank Scale},
-  author    = {Thomassin, Christophe and Comajoan Cara, Marçal and Geleta, Margarita and Bonet, David and Oriol Sabat, Benet and Mas Montserrat, Daniel and Ioannidis, Alexander G.},
-  booktitle = {Advances in Neural Information Processing Systems},
-  volume    = {39},
-  year      = {2026}
+@article{pm1_2026,
+  title         = {PM1: A Multimodal Foundation Model for Genomes, Phenotypes, and Images at Biobank Scale},
+  author        = {Thomassin, Christophe and Comajoan Cara, Marçal and Geleta, Margarita and Bonet, David and Oriol Sabat, Benet and Mas Montserrat, Daniel and Ioannidis, Alexander G.},
+  journal       = {arXiv preprint arXiv:2612.12226},
+  year          = {2026},
+  eprint        = {2612.12226},
+  archivePrefix = {arXiv},
+  doi           = {10.48550/arXiv.2612.12226},
+  url           = {https://arxiv.org/abs/2612.12226}
 }
 ```

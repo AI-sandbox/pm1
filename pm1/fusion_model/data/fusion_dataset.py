@@ -114,9 +114,6 @@ class FusionStore:
             standardize=standardize
         )
 
-    def get_sample_weights(self, sample_idxs: npt.NDArray, target_idxs: npt.NDArray):
-        return self.pheno.get_sample_weights(sample_idxs, target_idxs)
-
 class FusionSplit(Dataset):
     def __init__(
         self, 
@@ -149,6 +146,3 @@ class FusionSplit(Dataset):
 
     def get_standard_stats(self):
         return self.standard_stats
-
-    def get_sample_weights(self, target_idxs: npt.NDArray):
-        return self.store.get_sample_weights(self.idxs, target_idxs)

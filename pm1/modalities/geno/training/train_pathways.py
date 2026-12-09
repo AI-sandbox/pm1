@@ -3,11 +3,11 @@
 Writes ``<ckpt_base_dir>/exp<exp_id>/{best_ckpt.pt, config.yaml, fusion_config.yaml}``; per-pathway
 embeddings are then extracted with ``pm1.modalities.geno.training.get_embeddings``.
 
-Paper run (exp202; 2 GPUs via torchrun):
+Example (paper settings, 2 GPUs):
     OMP_NUM_THREADS=8 uv run torchrun --nproc_per_node=2 --master_port=29500 \
         -m pm1.modalities.geno.training.train_pathways \
-        --exp_id 202 --model_type ae --pheno_aux True \
-        --pway_path /path/to/all_significant_pathways.tsv \
+        --exp_id 1 --pheno_aux True \
+        --pway_path data/pathways_to_traits.tsv \
         --gene_data_path /path/to/raw_gene_data.pkl \
         --ckpt_base_dir /path/to/geno_ckpts
 
@@ -24,7 +24,7 @@ import logging
 import os
 import pickle
 from pathlib import Path
-from typing import Dict, List, Literal, Optional
+from typing import Dict, List, Optional
 
 import numpy as np
 import torch as t
@@ -38,7 +38,7 @@ from sklearn.metrics import roc_auc_score
 from torch import autocast
 from torch.amp import GradScaler
 from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.utils.data import DataLoader, DistributedSampler, WeightedRandomSampler
+from torch.utils.data import DataLoader, DistributedSampler
 from tqdm import tqdm
 
 from .... import utils as fusion_utils
@@ -67,35 +67,17 @@ wandb = _NoWandb()
 
 
 
-def get_beta_kl(epoch: int, beta_max: float, warmup_epochs: int, ramp_epochs: int) -> float:
-    """
-    epoch_f: float epoch counter (e.g., epoch + batch_idx/num_batches)
-    """
-    epoch = float(epoch) + 1.0
+def get_lambda(epoch: int, lambda_max: float, warmup_epochs: int, ramp_epochs: int) -> float:
+    """Linear ramp schedule for the auxiliary phenotype loss weight."""
+    epoch_f = float(epoch) + 1.0
 
-    if epoch <= warmup_epochs:
+    if epoch_f <= warmup_epochs:
         return 0.0
     if ramp_epochs <= 0:
-        return beta_max
+        return lambda_max
 
-    t = (epoch - warmup_epochs) / ramp_epochs
-    t = max(0.0, min(1.0, t))
-    return beta_max * t
-
-def get_lambda(epoch: int, beta_max: float, warmup_epochs: int, ramp_epochs: int) -> float:
-    """
-    epoch_f: float epoch counter (e.g., epoch + batch_idx/num_batches)
-    """
-    epoch = float(epoch) + 1.0
-
-    if epoch <= warmup_epochs:
-        return 0.0
-    if ramp_epochs <= 0:
-        return beta_max
-
-    t = (epoch - warmup_epochs) / ramp_epochs
-    t = max(0.0, min(1.0, t))
-    return beta_max * t
+    progress = max(0.0, min(1.0, (epoch_f - warmup_epochs) / ramp_epochs))
+    return lambda_max * progress
 
 
 def per_pathway_metrics(
@@ -149,39 +131,6 @@ def per_pathway_metrics(
         "weighted_acc": weighted_acc_mean
     }
 
-def compute_confusion_matrix(
-    labels: t.Tensor,
-    preds: t.Tensor,
-    mask: Optional[t.Tensor] = None
-) -> t.Tensor:
-    """
-    Compute confusion matrix for genotype predictions.
-    
-    Args:
-        labels: Ground truth labels (b, g, d_g) with values in {0, 1, 2}
-        preds: Predictions (b, g, d_g), will be rounded and clamped to {0, 1, 2}
-        mask: Optional mask (b, g, d_g) indicating valid positions
-    
-    Returns:
-        Confusion matrix of shape (n_classes, n_classes)
-    """
-    labels = labels.long()
-    preds  = preds.long()
-
-    if mask is not None:
-        mask = mask.bool()
-        labels = labels[mask]
-        preds  = preds[mask]
-    else:
-        labels = labels.flatten()
-        preds  = preds.flatten()
-
-    conf_idxs = labels * 3 + preds
-    cm_flat = t.bincount(conf_idxs, minlength=3**2)
-    
-    return cm_flat.view(3, 3)
-
-
 def compute_accuracy_from_cm(
     cm: t.Tensor,
     class_weights: Optional[t.Tensor] = None
@@ -219,59 +168,16 @@ def compute_accuracy_from_cm(
     }
 
 
-def compute_kl_loss(
-    mu: Float[t.Tensor, "b p d_zp"], 
-    logsigma: Float[t.Tensor, "b p d_zp"],
-    p2g_map: Float[t.Tensor, "p g"],
-    eps: float = 1e-8
-) -> t.Tensor:
-    """
-    KL divergence from N(mu, sigma^2) to N(0, 1).
-    KL = -0.5 * sum(1 + log(sigma^2) - mu^2 - sigma^2)
-       = -0.5 * sum(1 + 2*logsigma - mu^2 - exp(2*logsigma))
-    """
-    mu = mu.float()
-    logsigma = logsigma.float()
-
-    kl = -0.5 * (1 + 2 * logsigma - mu.pow(2) - (2 * logsigma).exp()) # b g d_seq
-
-    #snp_per_g = g_mask.float().sum(-1)
-    #p_den = snp_per_g.sqrt() @ p2g_map.T
-
-    #kl = kl.sum(-1) / p_den.clamp(min=eps)
-
-    #kl = kl.mean(-1) / p2g_map.sum(1) # b p
-    
-    return kl.sum(dim=(-1, -2)).mean() 
-
-
 def compute_pheno_aux_loss(
     plogits: Float[t.Tensor, "b n_pheno"],
     pheno_labels: Float[t.Tensor, "b n_pheno"],
     pheno_covar: Float[t.Tensor, "b n_pheno"],
     isna: Int[t.Tensor, "b n_pheno"],
     pos_weights: Float[t.Tensor, "n_pheno"],
-    loss_mode: str = "covar-aware",
-    pheno_resid: Optional[t.Tensor] = None,
 ) -> t.Tensor:
-    """
-    Auxiliary phenotype loss.
-
-    loss_mode="covar-aware" (default): BCE on binary labels using logit-space fusion.
-        logit_hat = logit(p_covar) + r_hat; gradient is p_hat - y with no saturation.
-    loss_mode="resid": MSE between plogits and covariate-residualized labels.
-        Requires pheno_resid to be provided.
-    """
+    """Auxiliary phenotype BCE on binary labels with logit-space covariate offset."""
     valid = ~isna.bool()
     total_n = valid.sum().float().clamp_min(1.0)
-
-    if loss_mode == "resid":
-        if pheno_resid is None:
-            raise ValueError("loss_mode='resid' requires pheno_resid to be provided")
-        mse_el = (plogits - pheno_resid.float()).square()
-        return mse_el[valid].sum() / total_n
-
-    # covar-aware: logit-space BCE
     covar_logit = t.logit(pheno_covar.clamp(1e-7, 1 - 1e-7))  # B n_pheno
     logit_hat = covar_logit + plogits                           # B n_pheno
     bce_el = F.binary_cross_entropy_with_logits(
@@ -284,17 +190,9 @@ def compute_recon_loss(
     x: Int[t.Tensor, "b g d_seq"],
     probs: Float[t.Tensor, "b g d_seq 3"],
     g_mask: Int[t.Tensor, "b g d_seq"],
-    p2g_map: Float[t.Tensor, "p g"],
-    class_weights: Float[t.Tensor, "3"],
-    eps: float = 1e-8
 ) -> t.Tensor:
+    """Unweighted ordinal negative log-likelihood averaged over observed SNPs (paper Appendix E.2)."""
     x = x.long()
-    if probs.shape[-1] != class_weights.numel():
-        raise ValueError(
-            f"Reconstruction probabilities have {probs.shape[-1]} classes, "
-            f"but class_weights has {class_weights.numel()} entries."
-        )
-
     log_probs = probs.log()
     m = g_mask.bool()
     x_safe = t.where(m, x, t.zeros_like(x)).clamp(0, 2)   # avoid gather with -1
@@ -302,28 +200,14 @@ def compute_recon_loss(
     nll = -logp_y
     nll = t.where(m, nll, t.zeros_like(nll))
 
-    w_nll = nll * class_weights[x_safe]
-
-    g_mask = g_mask.float()
-    snp_per_g = g_mask.sum(-1).clamp(min=1.0)  # b g
-
-    g_loss = w_nll.sum(-1) / snp_per_g  # mean weighted NLL per gene: b g
-
-    genes_per_p = p2g_map.sum(1).clamp(min=1.0)  # p
-    p_loss = (g_loss @ p2g_map.T) / genes_per_p  # mean over genes per pathway: b p
-
-    return p_loss.mean()
+    n_valid = m.float().sum().clamp(min=1.0)
+    return nll.sum() / n_valid
 
 
 def compute_loss(
     x: t.Tensor,
     ord_logits: t.Tensor,
     mask: t.Tensor,
-    stats: Dict[str, t.Tensor],
-    is_vae: bool,
-    beta_kl: float,
-    p2g_map: Int[t.Tensor, "p g"],
-    ord_class_weights: t.Tensor,
     pheno_aux: bool,
     plogits: t.Tensor,
     pheno_labels: t.Tensor,
@@ -332,61 +216,29 @@ def compute_loss(
     pheno_target_idxs: t.Tensor,
     pheno_isna: t.Tensor,
     pos_weights: t.Tensor,
-    loss_type: str = "ordinal",
-    pheno_aux_loss_type: str = "covar-aware",
-    pheno_resid: Optional[t.Tensor] = None,
 ) -> Dict[str, t.Tensor]:
-    """
-    Compute full VAE loss: reconstruction + KL divergence + optional pheno aux.
-
-    Args:
-        pheno_labels: original binary labels (B, P) — BCE targets
-        pheno_covar: covariate predictions in prob space (B, P)
-        pos_weights: class-balance weights for BCE (n_pheno,)
-        pheno_lambda: weight for the auxiliary phenotype loss
-        loss_type: "ordinal" uses cumulative-link probs; "ce" uses softmax
-    """
-    if loss_type == "ordinal":
-        probs = PwayAE.get_probs(ord_logits)
-    else:
-        probs = F.softmax(ord_logits, dim=-1)
-    recon_loss = compute_recon_loss(
-        x,
-        probs,
-        mask,
-        p2g_map,
-        ord_class_weights,
-    )
+    """Compute pathway AE loss: unweighted ordinal SNP reconstruction + auxiliary phenotype BCE."""
+    probs = PwayAE.get_probs(ord_logits)
+    recon_loss = compute_recon_loss(x, probs, mask)
     loss = recon_loss
 
-    if is_vae:
-        kl_loss = compute_kl_loss(stats["mu_p"], stats["logsigma_p"], p2g_map)
-        loss += beta_kl * kl_loss
-    else:
-        kl_loss = t.tensor(0.0, device=x.device)
-
-    # Phenotype auxiliary loss: BCE on fused (residual + covar) probability
     pheno_labels_sel = pheno_labels[:, pheno_target_idxs]
     pheno_covar_sel = pheno_covar[:, pheno_target_idxs]
     pheno_isna_sel = pheno_isna[:, pheno_target_idxs]
-    pheno_resid_sel = pheno_resid[:, pheno_target_idxs] if pheno_resid is not None else None
     pheno_loss = compute_pheno_aux_loss(
         plogits,
         pheno_labels_sel,
         pheno_covar_sel,
         isna=pheno_isna_sel,
         pos_weights=pos_weights,
-        loss_mode=pheno_aux_loss_type,
-        pheno_resid=pheno_resid_sel,
     )
 
     if pheno_aux:
-        loss += pheno_lambda * pheno_loss
+        loss = loss + pheno_lambda * pheno_loss
 
     return {
         "loss": loss,
         "recon_loss": recon_loss,
-        "kl_loss": kl_loss,
         "pheno_loss": pheno_loss,
     }
 
@@ -399,7 +251,6 @@ def run_epoch(
     is_train: bool,
     epoch: int,
     cfg: Dict,
-    class_weights: t.Tensor,
     eval_class_weights: t.Tensor,
     p2g_map: Int[t.Tensor, "p g"],
     pheno_aux: bool,
@@ -407,26 +258,13 @@ def run_epoch(
     pway2pheno_map: t.Tensor,
     pheno_ids: List[str],
     pos_weights: t.Tensor,
-    is_vae: bool = False,
     rank: int = 0,
     world_size: int = 1,
     optimizer: Optional[t.optim.Optimizer] = None,
     scaler: Optional[GradScaler] = None,
     global_step: int = 0,
-    loss_type: str = "ordinal",
-    pheno_aux_loss_type: str = "covar-aware",
 ) -> tuple[float, int]:
-    """
-    Run one epoch of training or validation.
-    
-    Args:
-        cfg: training config dict from yaml
-        class_weights: weights for each allele dosage class (0, 1, 2)
-        pheno_lambda: weight for auxiliary phenotype MSE loss
-    
-    Returns:
-        tuple of (average loss, updated global step)
-    """
+    """Run one epoch of training or validation."""
     if is_train:
         model.train()
         assert optimizer is not None, "optimizer required for training"
@@ -442,15 +280,11 @@ def run_epoch(
 
     total_loss = 0.0
     total_recon = 0.0
-    total_kl = 0.0
     total_pheno = 0.0
     num_batches = 0
 
     # Accumulated confusion matrix for epoch-level accuracy
     epoch_cm = t.zeros((3, 3), device=device)
-
-    beta_cfg = cfg["beta_scheduler"]
-    beta_kl = get_beta_kl(epoch, beta_cfg["max"], beta_cfg["warmup_epochs"], beta_cfg["ramp_epochs"])
 
     lambda_cfg = cfg["lambda_scheduler"]
     pheno_lambda = get_lambda(epoch, lambda_cfg["max"], lambda_cfg["warmup_epochs"], lambda_cfg["ramp_epochs"])
@@ -477,18 +311,18 @@ def run_epoch(
             pheno_raw = pheno["raw"].to(device, non_blocking=True).squeeze(1)      # B d_pheno  (original 0/1)
             pheno_covar = pheno["covar"].to(device, non_blocking=True).squeeze(1)  # B d_pheno  (covariate prob preds)
             pheno_isna = pheno["isna_mask"].to(device, non_blocking=True).squeeze(1)  # B d_pheno
-            pheno_resid = pheno["resid"].to(device, non_blocking=True).squeeze(1) if "resid" in pheno else None  # B d_pheno
 
             if is_train:
                 optimizer.zero_grad(set_to_none=True)
 
             # Forward pass with mixed precision
             with autocast(device_type=device.type, dtype=mp_dtype):
-                preds, ord_logits, plogits, stats = model(x, pos, mask, pway2pheno_map=pway2pheno_map, detach_phead=(pheno_lambda == 0.0))
+                preds, ord_logits, plogits = model(
+                    x, pos, mask, pway2pheno_map=pway2pheno_map, detach_phead=(pheno_lambda == 0.0)
+                )
 
             ord_logits = ord_logits.float()
             plogits = plogits.float()
-            stats = {k: v.float() for k, v in stats.items()}
 
             # Fuse residual predictions with covariate in logit space
             covar_sel = pheno_covar[:, pheno_target_idxs]                                      # B T
@@ -508,11 +342,6 @@ def run_epoch(
                 x,
                 ord_logits,
                 mask,
-                stats,
-                is_vae,
-                beta_kl,
-                p2g_map,
-                class_weights,
                 pheno_aux=pheno_aux,
                 plogits=plogits,
                 pheno_labels=pheno_raw,
@@ -521,9 +350,6 @@ def run_epoch(
                 pheno_target_idxs=pheno_target_idxs,
                 pheno_isna=pheno_isna,
                 pos_weights=pos_weights,
-                loss_type=loss_type,
-                pheno_aux_loss_type=pheno_aux_loss_type,
-                pheno_resid=pheno_resid,
             )
             loss = losses["loss"]
 
@@ -542,26 +368,19 @@ def run_epoch(
 
                 global_step += x.shape[0]
 
-                if is_main and not isinstance(wandb, _NoWandb):  # debug-only grad logging
-                    for n, p in model.named_parameters():
-                        if "pheads" in n and p.grad is not None:
-                            wandb.log({"debug/phead_grad_norm": p.grad.norm().item()}, step=global_step)
-
                 # Log training metrics
                 if is_main:
                     log_dict.update({
                         "train/loss": loss.item(),
                         "train/recon_loss": losses["recon_loss"].item(),
-                        "train/kl_loss": losses["kl_loss"].item(),
                         "train/pheno_loss": losses["pheno_loss"].item(),
                         "train/grad_norm": grad_norm.item(),
-                        "global_step": global_step
+                        "global_step": global_step,
                     })
                 
             # Accumulate metrics
             total_loss += loss.item()
             total_recon += losses["recon_loss"].item()
-            total_kl += losses["kl_loss"].item()
             total_pheno += losses["pheno_loss"].item()
             num_batches += 1
 
@@ -595,7 +414,6 @@ def run_epoch(
                 postfix = {
                     "loss": f"{loss.item():.4f}",
                     "recon": f"{losses['recon_loss'].item():.4f}",
-                    "kl": f"{losses['kl_loss'].item():.4f}",
                 }
                 if pheno_aux:
                     postfix["pheno"] = f"{losses['pheno_loss'].item():.4f}"
@@ -606,11 +424,11 @@ def run_epoch(
     if world_size > 1:
         # Sum scalar accumulators
         stats_tensor = t.tensor(
-            [total_loss, total_recon, total_kl, total_pheno, float(num_batches)],
+            [total_loss, total_recon, total_pheno, float(num_batches)],
             device=device, dtype=t.float64
         )
         dist.all_reduce(stats_tensor, op=dist.ReduceOp.SUM)
-        total_loss, total_recon, total_kl, total_pheno, num_batches_sum = stats_tensor.tolist()
+        total_loss, total_recon, total_pheno, num_batches_sum = stats_tensor.tolist()
         num_batches = int(num_batches_sum)
 
         dist.all_reduce(epoch_cm, op=dist.ReduceOp.SUM)
@@ -631,7 +449,6 @@ def run_epoch(
     # Compute epoch averages
     avg_loss = total_loss / max(num_batches, 1)
     avg_recon = total_recon / max(num_batches, 1)
-    avg_kl = total_kl / max(num_batches, 1)
     avg_pheno = total_pheno / max(num_batches, 1)
 
     # Compute epoch-level geno metrics
@@ -664,7 +481,6 @@ def run_epoch(
     epoch_log = {
         f"{prefix}/epoch_loss": avg_loss,
         f"{prefix}/epoch_recon_loss": avg_recon,
-        f"{prefix}/epoch_kl_loss": avg_kl,
         f"{prefix}/epoch_pheno_loss": avg_pheno,
         f"{prefix}/epoch_acc": epoch_acc,
         f"{prefix}/epoch_weighted_acc": epoch_weighted_acc,
@@ -683,14 +499,13 @@ def run_epoch(
         epoch_log[f"{prefix}/epoch_acc_class_{i}"] = acc_i
 
     if is_train:
-        epoch_log[f"{prefix}/beta_kl"] = beta_kl
         epoch_log[f"{prefix}/pheno_lambda"] = pheno_lambda
     
     wandb.log(epoch_log, step=global_step)
     
     pheno_str = f", pheno={avg_pheno:.6f}" if pheno_aux else ""
-    print(f"[{prefix.upper()}] Epoch {epoch}: loss={avg_loss:.6f}, recon={avg_recon:.6f}, "
-          f"kl={avg_kl:.6f}{pheno_str}, acc={epoch_acc:.4f}, weighted_acc={epoch_weighted_acc:.4f}")
+    print(f"[{prefix.upper()}] Epoch {epoch}: loss={avg_loss:.6f}, recon={avg_recon:.6f}"
+          f"{pheno_str}, acc={epoch_acc:.4f}, weighted_acc={epoch_weighted_acc:.4f}")
     
     return avg_loss, global_step
 
@@ -699,7 +514,6 @@ def main(
     pway_path: str,
     gene_data_path: str,
     ckpt_base_dir: str,
-    model_type: Literal["ae", "vae"] = "ae",
     pheno_aux: bool = False,
     cfg_path: str = str(Path(__file__).resolve().parent / "config.yml"),
     fusion_cfg_path: str = str(Path(__file__).resolve().parents[3] / "config.yml"),
@@ -716,9 +530,8 @@ def main(
         gene_data_path: raw_gene_data.pkl from ``pm1.modalities.geno.data.gene_to_snps`` (SNP positions and
             pathway->gene map are derived from it).
         ckpt_base_dir: root directory for checkpoints.
-        model_type: "ae" (deterministic bottleneck; used in the paper) or "vae".
         pheno_aux: train the auxiliary per-phenotype heads on the pathway embeddings (True in the paper).
-        cfg_path: model/training YAML (default: config.yml next to this file = exp202 settings).
+        cfg_path: model/training YAML (default: config.yml next to this file, paper settings).
         fusion_cfg_path: PM1 fusion config (default: pm1/config.yml), used for modality loader settings.
         use_wandb: log to Weights & Biases (requires ``wandb``).
         pheno_ids: phenotype IDs (as in PHENO_DATA_PATH) used as auxiliary targets.
@@ -763,9 +576,6 @@ def main(
     model_cfg = cfg["model"]
     train_cfg = cfg["training"]
     abs_cw_eval = t.tensor(cfg["stats"]["abs_class_weights"], device=device)
-    abs_cw = abs_cw_eval.clone()
-    abs_cw[1] = abs_cw[1] / 1.0
-    abs_cw[2] = abs_cw[2] / 1.5
 
     with open(ckpt_cfg_path, "w") as f:
         yaml.dump(cfg, f, default_flow_style=False)
@@ -854,14 +664,6 @@ def main(
     if is_distributed:
         train_sampler = DistributedSampler(train_dataset, num_replicas=world_size, rank=rank, shuffle=True)
         val_sampler = DistributedSampler(val_dataset, num_replicas=world_size, rank=rank, shuffle=False)
-    elif train_cfg["upsample_cases"]:
-        sample_weights = train_dataset.get_sample_weights(target_idxs)
-        train_sampler = WeightedRandomSampler(
-            weights=sample_weights,
-            num_samples=len(sample_weights),
-            replacement=True,
-        )
-        val_sampler = None
     else:
         train_sampler = None
         val_sampler = None
@@ -911,22 +713,20 @@ def main(
     p2g_map = p2g_map.to(device)
     print(f"Got snp pos of shape {snp_pos.shape}")
 
-    loss_type = train_cfg.get("geno_loss_type", "ordinal")
-
     # Create model
-    assert model_type in ("vae", "ae"), f"Unknown model_type: {model_type}. Must be one of: ae, vae"
-    print(f"Creating model (type={model_type}, pheno_aux={pheno_aux})...")
+    print(f"Creating model (pheno_aux={pheno_aux})...")
     model_cfg["n_pheno"] = n_pheno
-    model_cfg["loss_type"] = loss_type
     pway_cfg = PwayAEConfig(**model_cfg)
     rel_pways = train_cfg["aux_loss_on_rel_pways"]
     _pway2pheno = pway2pheno_map.cpu() if pheno_aux else None
-    if model_type == "vae":
-        model = PwayAE(cfg=pway_cfg, p2g_map=p2g_map, mode="vae", phead_trainable=pheno_aux, rel_pways=rel_pways, pway2pheno_map=_pway2pheno)
-    elif model_type == "ae":
-        model = PwayAE(cfg=pway_cfg, p2g_map=p2g_map, mode="ae", phead_trainable=pheno_aux, rel_pways=rel_pways, pway2pheno_map=_pway2pheno)
+    model = PwayAE(
+        cfg=pway_cfg,
+        p2g_map=p2g_map,
+        phead_trainable=pheno_aux,
+        rel_pways=rel_pways,
+        pway2pheno_map=_pway2pheno,
+    )
     model.to(device)
-    is_vae = model_type == "vae"
     model = t.compile(model, mode="reduce-overhead")
     if is_distributed:
         model = DDP(model, device_ids=[local_rank], find_unused_parameters=not pheno_aux)
@@ -952,23 +752,13 @@ def main(
         weight_decay=opt_cfg["wdecay"],
     )
     
-    # Create scheduler
+    # Create cosine scheduler
     sched_cfg = train_cfg["scheduler"]
-    sched_type = sched_cfg.get("type", "step").lower()
-    if sched_type == "step":
-        lr_scheduler = t.optim.lr_scheduler.StepLR(
-            optimizer,
-            step_size=sched_cfg["step"],
-            gamma=sched_cfg["gamma"],
-        )
-    elif sched_type == "cosine":
-        lr_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
-            optimizer,
-            T_max=sched_cfg.get("t_max", train_cfg["epochs"]),
-            eta_min=sched_cfg.get("eta_min", 0.0),
-        )
-    else:
-        raise ValueError(f"Unknown scheduler type: {sched_type}")
+    lr_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
+        optimizer,
+        T_max=sched_cfg.get("t_max", train_cfg["epochs"]),
+        eta_min=sched_cfg.get("eta_min", 0.0),
+    )
     
     # Create gradient scaler for mixed precision
     use_mixed_precision = train_cfg.get("mixed_precision", True)
@@ -978,10 +768,9 @@ def main(
     if is_main:
         wandb.init(
             project=wandb_project,
-            name=f"exp{exp_id}-{model_type}{'-pheno' if pheno_aux else ''}",
+            name=f"exp{exp_id}-ae{'-pheno' if pheno_aux else ''}",
             config={
                 **cfg,
-                "model_type": model_type,
                 "pheno_aux": pheno_aux,
                 "max_pheno_lambda": train_cfg["lambda_scheduler"]["max"],
                 "seed": seed,
@@ -992,9 +781,7 @@ def main(
 
     # Training loop
     best_val = float("inf")
-    length_beta_schedule = train_cfg["beta_scheduler"]["warmup_epochs"] + train_cfg["beta_scheduler"]["ramp_epochs"]
-    length_lambda_schedule = train_cfg["lambda_scheduler"]["warmup_epochs"] + train_cfg["lambda_scheduler"]["ramp_epochs"]
-    start_early_stopping = max(length_beta_schedule, length_lambda_schedule)
+    start_early_stopping = train_cfg["lambda_scheduler"]["warmup_epochs"] + train_cfg["lambda_scheduler"]["ramp_epochs"]
     epochs = train_cfg["epochs"]
     patience = train_cfg["early_stopping_patience"]
     bad_epochs = 0
@@ -1006,13 +793,10 @@ def main(
     print(f"  Learning rate: {opt_cfg['lr']}")
     print(f"  Early stopping patience: {patience}. Starting early stopping after epoch {start_early_stopping}.")
 
-    pheno_aux_loss_type = train_cfg.get("pheno_aux_loss_type", "covar-aware")
-
     shared_epoch_kwargs = dict(
         pos=snp_pos,
         device=device,
         cfg=train_cfg,
-        class_weights=abs_cw,
         eval_class_weights=abs_cw_eval,
         p2g_map=p2g_map.float(),
         pheno_aux=pheno_aux,
@@ -1020,11 +804,8 @@ def main(
         pway2pheno_map=pway2pheno_map,
         pheno_ids=pheno_ids,
         pos_weights=pos_weights,
-        is_vae=is_vae,
-        loss_type=loss_type,
         rank=rank,
         world_size=world_size,
-        pheno_aux_loss_type=pheno_aux_loss_type,
     )
 
     for epoch in range(epochs):

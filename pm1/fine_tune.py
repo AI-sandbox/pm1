@@ -30,7 +30,6 @@ import torch as t
 import torch.distributed as dist
 import torch.nn.functional as F
 import torch.multiprocessing as mp
-import torch_optimizer as torchoptim
 import yaml
 from dotenv import load_dotenv
 from fire import Fire
@@ -108,7 +107,7 @@ def run_epoch(
 
     geno_cfg, pheno_cfg, img_cfg = mod_cfgs
 
-    counts = utils.init_counts(mods=mod, device=device, approx_rocauc=False)
+    counts = utils.init_counts(mods=mod, device=device)
 
     prefix = "train" if is_train else "val"
     it = tqdm(loader, desc=f"{prefix.capitalize()} epoch {e}") if utils.get_rank() == 0 else loader
@@ -213,11 +212,9 @@ def run_epoch(
                         logits=logits[mod],
                         labels=labels,
                         loss_mask=label_loss_mask,
-                        pos_weights=pheno_pos_weights,
-                        is_bin=pheno_is_binary,
                         geno_class_weights=geno_cw,
                         mod=mod,
-                        p2g_map=ptog_map
+                        p2g_map=ptog_map,
                     )
                 else:  # class-weighted BCE for the phenotype target
                     n_valid = label_loss_mask.float().sum().clamp_min(1.0)
@@ -249,7 +246,6 @@ def run_epoch(
                     loss_mask=label_loss_mask,
                     mod=mod,
                     is_bin=pheno_is_binary,
-                    approx_rocauc=False,
                 )
 
             if utils.get_rank() == 0 and wandb.run is not None:
@@ -273,7 +269,7 @@ def run_epoch(
         utils.ddp_all_reduce_sum(el)
     epoch_loss = (loss_sum_t / (n_batches_t + 1e-8)).item()
 
-    metrics = utils.compute_metrics(counts, mods=mod, prefix=prefix, approx_rocauc=False)
+    metrics = utils.compute_metrics(counts, mods=mod, prefix=prefix)
 
     if utils.get_rank() == 0 and wandb.run is not None:
         wandb.log({f"{prefix}/loss_epoch": epoch_loss, **metrics})
@@ -590,9 +586,7 @@ def main(
             num_layers=pm1_hyperparams["fusion_cfg"]["num_layers"],
             d_mlp_mult=pm1_hyperparams["fusion_cfg"]["d_mlp_mult"],
             act=pm1_hyperparams["fusion_cfg"]["act"],
-            input_noise_std=pm1_hyperparams["fusion_cfg"]["input_noise_std"],
             input_dropout_p=pm1_hyperparams["fusion_cfg"]["input_dropout_p"],
-            corruption_probs=pm1_hyperparams["fusion_cfg"]["corruption_probs"],
             use_cls=pm1_hyperparams["fusion_cfg"]["use_cls"],
             use_mod_embed=pm1_hyperparams["fusion_cfg"].get("use_mod_embed", True),
         ),
@@ -610,17 +604,16 @@ def main(
                 n_g2p_layers=pm1_hyperparams["geno_decoder"]["n_g2p_layers"],
                 n_p2g_layers=pm1_hyperparams["geno_decoder"]["n_p2g_layers"],
                 n_snp_layers=pm1_hyperparams["geno_decoder"]["n_snp_layers"],
-                pos_emb_type=pm1_hyperparams["geno_decoder"].get("pos_emb_type", "fourier"),
             ),
             ptog_map_path=os.environ["GENO_DATA_PATH"],
-        ), 
+        ),
         pheno_cfg=PhenoDecoderConfig(
             latent_dim=pheno_cfg.d_emb,
             categories=pheno_categories,
             n_depth=pm1_hyperparams["pheno_decoder"]["n_depth"],
             n_multiples=pm1_hyperparams["pheno_decoder"]["n_multiples"],
             total_phenos=cfg["pheno"]["d_mod"][0],
-            verbose=False
+            verbose=False,
         ),
         img_cfg=ImgDecoderConfig(
             d_model=img_cfg.d_emb,
@@ -631,14 +624,11 @@ def main(
             n_heads=pm1_hyperparams["img_decoder"]["n_heads"],
             mlp_ratio=pm1_hyperparams["img_decoder"]["mlp_ratio"],
             dropout=pm1_hyperparams["img_decoder"]["dropout"],
-            refine=pm1_hyperparams["img_decoder"]["refine"],
-            refine_ch=pm1_hyperparams["img_decoder"]["refine_ch"],
-            refine_blocks=pm1_hyperparams["img_decoder"]["refine_blocks"],
             seq_img=img_cfg.raw_seq_len,
             token_to_img_idx=img_cfg.seq_to_raw_seq_idx,
         ),
         pred_cls=(mod == "pheno"),
-        emb_standard_stats=train_standard_stats
+        emb_standard_stats=train_standard_stats,
     )
     model = PM1(cfg=pm1_cfg, decoders_to_freeze=[cfg.id for cfg in mod_cfgs if cfg.id != mod])
     model.to(device)
@@ -654,14 +644,6 @@ def main(
     if isinstance(state, dict) and "state_dict" in state and isinstance(state["state_dict"], dict):
         state = state["state_dict"]
     state = utils.strip_module_prefix(state)
-    state = model_utils.adapt_fusion_pos_embed_for_img_seq(
-        state,
-        geno_seq_len=geno_cfg.seq_len,
-        pheno_seq_len=pheno_cfg.seq_len,
-        new_img_seq_len=img_cfg.seq_len,
-        use_cls=pm1_hyperparams["fusion_cfg"]["use_cls"],
-        new_img_seq_ids=img_cfg.seq_ids,
-    )
 
     missing, unexpected = model.load_state_dict(state, strict=False)
 
@@ -698,107 +680,42 @@ def main(
     else: # img
         param_list.append({"name": "img_decoder", "params": base_model.decoders["img"].parameters(), "lr": lr})
 
-    if train_cfg["optimizer"] is not None:
-        if train_cfg["optimizer"]["algorithm"] == "Adam":
-            optimizer = t.optim.Adam(
-                param_list, 
-                weight_decay=train_cfg["optimizer"]["weight_decay"]
-            )
-        elif train_cfg["optimizer"]["algorithm"] == "AdamW":
-            optimizer = t.optim.AdamW(
-                param_list, 
-                weight_decay=train_cfg["optimizer"]["weight_decay"]
-            )
-        elif train_cfg["optimizer"]["algorithm"] == 'RAdam':
-            optimizer = torchoptim.RAdam(
-                param_list, 
-                betas=(0.9, 0.999),
-                eps=1e-8,
-                weight_decay=train_cfg['optimizer']['weight_decay'],
-            )
-        elif train_cfg["optimizer"]["algorithm"] == 'QHAdam':
-            optimizer = torchoptim.QHAdam(
-                param_list,
-                betas=(0.9, 0.999),
-                nus=tuple(train_cfg['optimizer']['nus']),
-                weight_decay=train_cfg['optimizer']['weight_decay'],
-                decouple_weight_decay=False,
-                eps=1e-8,
-            )
-        elif train_cfg["optimizer"]["algorithm"] == 'Lamb':
-            optimizer = torchoptim.Lamb(
-                param_list, 
-                betas=(0.9, 0.999),
-                weight_decay=train_cfg['optimizer']['weight_decay'],
-                eps=1e-8,
-            )
-        else:
-            raise ValueError(f"Unknown optimizer: {train_cfg['optimizer']['algorithm']}")
-    else:
-        raise Exception("Missing optimizer")
+    optimizer = t.optim.AdamW(param_list, weight_decay=opt_cfg["weight_decay"])
 
     if is_main_process:
         log.info("[✓] Optimizer ready.")
 
     # ======================== INIT SCHEDULER ========================#
-    if train_cfg["scheduler"] is not None:
-        if train_cfg["scheduler"]["method"] == "plateau":
-            lr_scheduler = t.optim.lr_scheduler.ReduceLROnPlateau(
-                optimizer,
-                mode="min",
-                factor=train_cfg["scheduler"]["factor"],
-                patience=train_cfg["scheduler"]["patience"],
-                threshold=train_cfg["scheduler"]["threshold"],
-                threshold_mode=train_cfg["scheduler"]["mode"],
-            )
-        elif train_cfg["scheduler"]["method"] == "step":
-            lr_scheduler = t.optim.lr_scheduler.StepLR(
-                optimizer,
-                step_size=train_cfg["scheduler"]["step_size"],
-                gamma=train_cfg["scheduler"]["gamma"],
-            )
-        elif train_cfg["scheduler"]["method"] == "multistep":
-            lr_scheduler = t.optim.lr_scheduler.MultiStepLR(
-                optimizer,
-                milestones=train_cfg["scheduler"]["milestones"],
-                gamma=train_cfg["scheduler"]["gamma"],
-            )
-        elif train_cfg["scheduler"]["method"] == "exponential":
-            lr_scheduler = t.optim.lr_scheduler.ExponentialLR(
-                optimizer, 
-                gamma=train_cfg["scheduler"]["gamma"]
-            )
-        elif train_cfg["scheduler"]["method"] == "cosine":
-            warmup_epochs = train_cfg["scheduler"].get("warmup_epochs", 0)
-            total_epochs  = train_cfg["epochs"]
-            cosine_epochs = total_epochs - warmup_epochs
-            assert cosine_epochs > 0, "cosine scheduler: warmup_epochs must be < total epochs"
+    sched_cfg = train_cfg.get("scheduler")
+    if sched_cfg is not None:
+        warmup_epochs = sched_cfg.get("warmup_epochs", 0)
+        total_epochs = train_cfg["epochs"]
+        cosine_epochs = total_epochs - warmup_epochs
+        assert cosine_epochs > 0, "cosine scheduler: warmup_epochs must be < total epochs"
 
-            if warmup_epochs > 0:
-                warmup_scheduler = t.optim.lr_scheduler.LinearLR(
-                    optimizer,
-                    start_factor=train_cfg["scheduler"].get("warmup_start_factor", 0.1),
-                    end_factor=1.0,
-                    total_iters=warmup_epochs,
-                )
-                cosine_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
-                    optimizer,
-                    T_max=cosine_epochs, # how many epochs to decay over
-                    eta_min=train_cfg["scheduler"].get("eta_min", 0.0),
-                )
-                lr_scheduler=t.optim.lr_scheduler.SequentialLR(
-                    optimizer,
-                    schedulers=[warmup_scheduler, cosine_scheduler],
-                    milestones=[warmup_epochs], # switch point
-                )
-            else:
-                lr_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
-                    optimizer,
-                    T_max=total_epochs,
-                    eta_min=train_cfg["scheduler"].get("eta_min", 0.0),
-                )
+        if warmup_epochs > 0:
+            warmup_scheduler = t.optim.lr_scheduler.LinearLR(
+                optimizer,
+                start_factor=sched_cfg.get("warmup_start_factor", 0.1),
+                end_factor=1.0,
+                total_iters=warmup_epochs,
+            )
+            cosine_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer,
+                T_max=cosine_epochs,
+                eta_min=sched_cfg.get("eta_min", 0.0),
+            )
+            lr_scheduler = t.optim.lr_scheduler.SequentialLR(
+                optimizer,
+                schedulers=[warmup_scheduler, cosine_scheduler],
+                milestones=[warmup_epochs],
+            )
         else:
-            raise Exception("Wrong definition for scheduler")
+            lr_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer,
+                T_max=total_epochs,
+                eta_min=sched_cfg.get("eta_min", 0.0),
+            )
     else:
         lr_scheduler = None
     
@@ -873,13 +790,8 @@ def main(
             return val_metrics.get("val/pheno/bin_rocauc_masked", 0.0)
         return val_loss
 
-    def step_scheduler(val_loss: Optional[float] = None) -> None:
-        if lr_scheduler is None:
-            return
-        if isinstance(lr_scheduler, t.optim.lr_scheduler.ReduceLROnPlateau):
-            if val_loss is not None:
-                lr_scheduler.step(val_loss)
-        else:
+    def step_scheduler() -> None:
+        if lr_scheduler is not None:
             lr_scheduler.step()
 
     def save_best(e: int, best_val: float) -> None:
@@ -926,7 +838,7 @@ def main(
         do_val = (val_loader is not None) and (e % val_scheduler == 0)
         if do_val:
             val_metric = run_validation(e)
-            step_scheduler(val_metric if mod != "pheno" else None)
+            step_scheduler()
 
             if mod == "pheno":
                 improved = val_metric > best_val

@@ -9,7 +9,7 @@ Only the first assessment (instance 0, array 0) is kept, and each file is copied
 built separately.
 
 Example (from the repo root):
-    uv run --with joblib python -m pm1.modalities.img.preprocessing.ukb \\
+    uv run --extra img python -m pm1.modalities.img.preprocessing.ukb \\
         --input-root /path/to/ukb_fundus/processed --output-dir /path/to/retinas
 """
 
@@ -24,10 +24,10 @@ from tqdm import tqdm
 
 def preprocess(input_image_path, input_folder, output_folder):
     output_image_path = input_image_path.replace(input_folder, output_folder)
-    split_path = input_image_path.split('/')  # .../left_eye/1000171_21015_0_0_resized.png
+    split_path = input_image_path.split('/')  # .../left_eye/0000001_21015_0_0_resized.png
     side = split_path[-2].split('_')[0]  # left
-    input_filename = split_path[-1]  # 1000171_21015_0_0_resized.png
-    identifier, _, assessment, repeat, _ = input_filename.split('_')  # 1000171, 21015 (data-field ID), 0, 0, resized.png
+    input_filename = split_path[-1]  # 0000001_21015_0_0_resized.png
+    identifier, _, assessment, repeat, _ = input_filename.split('_')  # 0000001, 21015 (data-field ID), 0, 0, resized.png
     if assessment != '0' or repeat != '0':
         return  # Skip files that are not the first assessment
     output_image_path = output_image_path.replace(input_filename, f'ukb_{side}_{identifier}.png')

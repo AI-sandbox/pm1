@@ -1,15 +1,15 @@
 """Extract per-pathway embeddings from a trained pathway autoencoder (input to PM1).
 
-Paper run (exp202):
+Example:
     uv run python -m pm1.modalities.geno.training.get_embeddings \
-        --exp_id 202 --model_type ae \
-        --pway_path /path/to/all_significant_pathways.tsv \
+        --exp_id 1 \
+        --pway_path data/pathways_to_traits.tsv \
         --gene_data_path /path/to/raw_gene_data.pkl \
         --ckpt_base_dir /path/to/geno_ckpts
 
 Reads <ckpt_base_dir>/exp<exp_id>/{best_ckpt.pt, config.yaml} and env var SAMPLE_IDS_PATH
 (pickle with ``{split}_sample_ids`` arrays of ``"ukb_<IID>"`` strings). Samples are processed in
-``splits`` order (train, val, test) and the encoder mean (``mu_p``; ``z_p`` for "ae") is stored.
+``splits`` order (train, val, test) and the encoder latent ``z_p`` is stored.
 
 Writes to <ckpt_base_dir>/exp<exp_id>/:
     pway_embeddings[_<out_tag>].npy  raw (headerless) np.memmap, float16, shape (N, P, d_zp), C order
@@ -41,7 +41,6 @@ def main(
     pway_path: str,
     gene_data_path: str,
     ckpt_base_dir: str,
-    model_type: Literal["ae", "vae"] = "ae",
     standardize: bool = False,
     splits: List[Literal["train", "val", "test"]] = ["train", "val", "test"],
     seed: int = 42,
@@ -56,7 +55,6 @@ def main(
         pway_path: pathway TSV used for training (defines pathway order of the output).
         gene_data_path: raw_gene_data.pkl from ``pm1.modalities.geno.data.gene_to_snps``.
         ckpt_base_dir: checkpoint root used by train_pathways.
-        model_type: "ae" (paper) or "vae"; must match the trained model.
         standardize: standardize embeddings in place with train-split mean/std per latent dim.
         splits: sample-id splits to embed (need "train" for train_mu/train_std).
         out_tag: optional suffix for the output files.
@@ -66,8 +64,6 @@ def main(
     if t.cuda.is_available():
         t.cuda.manual_seed_all(seed)
 
-    assert model_type in ("vae", "ae"), \
-        f"Unknown model_type: {model_type}. Must be one of: ae, vae"
     ckpt_base_dir = Path(ckpt_base_dir)
     ckpt_dir = ckpt_base_dir / f"exp{exp_id}"
     ckpt_dir = Path(ckpt_dir)
@@ -132,12 +128,9 @@ def main(
     )
 
     # Loading model
-    print(f"Loading model (type={model_type}) from checkpoint {ckpt_path}...")
+    print(f"Loading model from checkpoint {ckpt_path}...")
     pway_cfg = PwayAEConfig(**model_cfg)
-    if model_type == "vae":
-        model = PwayAE(cfg=pway_cfg, p2g_map=p2g_map, mode="vae")
-    elif model_type == "ae":
-        model = PwayAE(cfg=pway_cfg, p2g_map=p2g_map, mode="ae")
+    model = PwayAE(cfg=pway_cfg, p2g_map=p2g_map)
     model = t.compile(model, mode="reduce-overhead")
     state = t.load(ckpt_path, map_location=device)
     missing, unexpected = model.load_state_dict(state['model_state_dict'], strict=False)
@@ -178,19 +171,16 @@ def main(
             x = x.to(device, non_blocking=True)
             mask = mask.to(device, non_blocking=True)
 
-            z_p, stats = model.encode(x, snp_pos, mask)
+            z_p = model.encode(x, snp_pos, mask)
 
-            # vae has mu_p in stats; ae mode uses z_p directly
-            mu_p = stats.get("mu_p", z_p)
-            
-            batch_emb = mu_p.cpu().numpy().astype(np.float16, copy=False)
+            batch_emb = z_p.cpu().numpy().astype(np.float16, copy=False)
             emb[sidx:eidx] = batch_emb
 
             if has_train:
                 batch_global = t.arange(sidx, eidx, device=device)
                 train_mask = (batch_global >= train_start) & (batch_global < train_end)
                 if train_mask.any():
-                    zpt = mu_p[train_mask].detach().to("cpu", dtype=t.float64)  # [b_train, P, D]
+                    zpt = z_p[train_mask].detach().to("cpu", dtype=t.float64)  # [b_train, P, D]
                     zp_sum += zpt.sum(dim=(0, 1))
                     zp_sumsq += (zpt * zpt).sum(dim=(0, 1))
                     n_train_seen += int(zpt.shape[0] * zpt.shape[1])

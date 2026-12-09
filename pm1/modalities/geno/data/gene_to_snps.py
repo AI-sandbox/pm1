@@ -6,8 +6,8 @@ read from the pgen files, 2-bit packed (4 SNPs per uint8) and stored together wi
 variant IDs / positions.
 
 Example:
-    uv run --with pgenlib python -m pm1.modalities.geno.data.gene_to_snps \
-        --unique_pway_path /path/to/all_significant_pathways.tsv \
+    uv run --extra geno python -m pm1.modalities.geno.data.gene_to_snps \
+        --unique_pway_path data/pathways_to_traits.tsv \
         --annotation_path /path/to/gene_annotation.tsv \
         --raw_geno_path "/path/to/pgen/ukb_hap_chr{}_v2" \
         --out_dir /path/to/geno_data

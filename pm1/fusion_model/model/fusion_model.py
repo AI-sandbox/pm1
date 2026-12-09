@@ -1,9 +1,7 @@
 from dataclasses import dataclass, field
 from typing import Dict, List, Literal, Tuple
-from .rope_encoder import RoPETransformerEncoder
 
 import torch as t
-import random
 import logging
 import torch.nn as nn
 
@@ -25,19 +23,9 @@ class FusionConfig:
     d_mlp_mult: int = 4
     act: Literal["relu", "gelu"] = "gelu"
     pos_embed_init_range: float = 0.2
-    input_noise_std: float = 0.0  
     model_dropout_p: float = 0.1
     input_dropout_p: float = 0.0
-    corruption_probs: Dict[str, float] = field(
-        default_factory=lambda: {
-            "none": 0.0, 
-            "noise": 0.0,
-            "dropout": 1.0, 
-            "both": 0.0
-        }
-    )
-    rope_base: int = 10_000
-    use_cls: bool = False
+    use_cls: bool = True
     use_mod_embed: bool = True
 
     @property
@@ -91,14 +79,6 @@ class Fusion(nn.Module):
             norm_first=True # pre-norm: more stable gradients
         )
         self.fusion_model = nn.TransformerEncoder(encoder_layer, self.cfg.num_layers)
-        #self.fusion_model = RoPETransformerEncoder(
-        #    num_layers=self.cfg.num_layers, 
-        #    d_model=self.cfg.d_model,
-        #    nhead=self.cfg.nhead,
-        #    dim_feedforward=self.cfg.d_mlp,
-        #    p_drop=self.cfg.model_dropout_p,
-        #    act=self.cfg.act,
-        #)
 
         self.norm = nn.ModuleDict({
             mod: nn.LayerNorm(cfg.d_model) for mod in self.cfg.modalities
@@ -128,27 +108,12 @@ class Fusion(nn.Module):
                 for m in self.cfg.modalities
             }
         
-        if self.training:
-            choice = random.choices(
-                population=list(self.cfg.corruption_probs.keys()),
-                weights=list(self.cfg.corruption_probs.values()),
-                k=1
-            )[0]
-            noise_on = choice in ("noise", "both")
-            drop_on = choice in ("dropout", "both")
-        else:
-            noise_on = drop_on = False
-
         # encode & project each modality to d_model:
         zs: List[t.Tensor] = [] # projected sequences
         attn_masks: List[t.Tensor] = [] # attention masks
         for mod in self.cfg.modalities:
-            z = x[mod]
-            if noise_on and self.cfg.input_noise_std > 0.0:
-                z = z + t.randn_like(z) * self.cfg.input_noise_std
-
-            z = self.proj[mod](z)
-            if drop_on and self.cfg.input_dropout_p > 0.0:
+            z = self.proj[mod](x[mod])
+            if self.training and self.cfg.input_dropout_p > 0.0:
                 z = self.dropout(z)
 
             mod_lm = loss_mask[mod].unsqueeze(-1) # B, seq_mod, 1

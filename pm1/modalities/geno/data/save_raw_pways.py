@@ -8,7 +8,7 @@ padding = 3) plus a metadata pickle.
 Example:
     uv run python -m pm1.modalities.geno.data.save_raw_pways \
         --out_dir /path/to/geno_data/pway_128 \
-        --pway_path /path/to/all_significant_pathways.tsv \
+        --pway_path data/pathways_to_traits.tsv \
         --gene_data_path /path/to/geno_data/raw_gene_data.pkl
 
 Reads env var SAMPLE_IDS_PATH (pickle with ``{train,val,test}_sample_ids``, ``"ukb_<IID>"`` strings).

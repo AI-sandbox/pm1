@@ -143,7 +143,7 @@ def evaluate(
             always_mask_pheno = (not pheno_visible)
         always_mask_img = ("img" not in sources) or ("img" == target)
 
-        counts = utils.init_counts(mods=target, device=device, approx_rocauc=False)
+        counts = utils.init_counts(mods=target, device=device)
         pheno_pred_cpu: list[t.Tensor] = []   # sigmoid(pred_logits) with no covariate
         pheno_fused_cpu: list[t.Tensor] = []  # sigmoid(covar + pred_logits)
         pheno_labels_cpu: list[t.Tensor] = []
@@ -231,11 +231,12 @@ def evaluate(
                 label_mask = img_label_mask
 
             # make sure to only evaluate when all source modalities present
+            # (any observed token suffices per modality, e.g., a single eye for img)
             B = geno_emb.shape[0]
             eligible = t.ones((B,), dtype=t.bool, device=device)
             for s in [("pheno" if s == "masked_pheno" else s) for s in sources]:
                 dm = {"geno": geno_missing_mask, "pheno": pheno_missing_mask_raw, "img": img_missing_mask}[s]
-                eligible &= (~dm).all(dim=1)
+                eligible &= (~dm).any(dim=1)
 
             if label_mask.ndim == 2:
                 label_mask = label_mask & eligible[:, None]
@@ -249,7 +250,6 @@ def evaluate(
                 loss_mask=label_mask,
                 mod=target,
                 is_bin=pheno_is_binary,
-                approx_rocauc=False
             )
 
             if target == "pheno" and label_mask.any():
@@ -257,7 +257,7 @@ def evaluate(
                 pheno_fused_cpu.append(t.sigmoid(pheno_eval_logit.float())[label_mask].cpu())
                 pheno_labels_cpu.append(labels.float()[label_mask].cpu())
 
-        bench_metrics = utils.compute_metrics(counts, mods=target, prefix="test", approx_rocauc=False, geno_cw=geno_cw)
+        bench_metrics = utils.compute_metrics(counts, mods=target, prefix="test", geno_cw=geno_cw)
 
         if target == "pheno":
             # Keep pheno metrics aligned with explicit prediction heads.
@@ -462,9 +462,7 @@ def main(
             num_layers=pm1_hyperparams["fusion_cfg"]["num_layers"],
             d_mlp_mult=pm1_hyperparams["fusion_cfg"]["d_mlp_mult"],
             act=pm1_hyperparams["fusion_cfg"]["act"],
-            input_noise_std=pm1_hyperparams["fusion_cfg"]["input_noise_std"],
             input_dropout_p=pm1_hyperparams["fusion_cfg"]["input_dropout_p"],
-            corruption_probs=pm1_hyperparams["fusion_cfg"]["corruption_probs"],
             use_cls=pm1_hyperparams["fusion_cfg"]["use_cls"],
             use_mod_embed=pm1_hyperparams["fusion_cfg"].get("use_mod_embed", True),
         ),
@@ -482,7 +480,6 @@ def main(
                 n_g2p_layers=pm1_hyperparams["geno_decoder"]["n_g2p_layers"],
                 n_p2g_layers=pm1_hyperparams["geno_decoder"]["n_p2g_layers"],
                 n_snp_layers=pm1_hyperparams["geno_decoder"]["n_snp_layers"],
-                pos_emb_type=pm1_hyperparams["geno_decoder"].get("pos_emb_type", "fourier"),
             ),
             ptog_map_path=os.environ["GENO_DATA_PATH"],
         ),
@@ -492,7 +489,7 @@ def main(
             n_depth=pm1_hyperparams["pheno_decoder"]["n_depth"],
             n_multiples=pm1_hyperparams["pheno_decoder"]["n_multiples"],
             total_phenos=cfg["pheno"]["d_mod"][0],
-            verbose=False
+            verbose=False,
         ),
         img_cfg=ImgDecoderConfig(
             d_model=img_cfg.d_emb,
@@ -503,14 +500,11 @@ def main(
             n_heads=pm1_hyperparams["img_decoder"]["n_heads"],
             mlp_ratio=pm1_hyperparams["img_decoder"]["mlp_ratio"],
             dropout=pm1_hyperparams["img_decoder"]["dropout"],
-            refine=pm1_hyperparams["img_decoder"]["refine"],
-            refine_ch=pm1_hyperparams["img_decoder"]["refine_ch"],
-            refine_blocks=pm1_hyperparams["img_decoder"]["refine_blocks"],
             seq_img=img_cfg.raw_seq_len,
             token_to_img_idx=img_cfg.seq_to_raw_seq_idx,
         ),
         pred_cls=(mod == "pheno"),
-        emb_standard_stats=train_standard_stats
+        emb_standard_stats=train_standard_stats,
     )
     model = PM1(cfg=pm1_cfg)
     model.to(device)

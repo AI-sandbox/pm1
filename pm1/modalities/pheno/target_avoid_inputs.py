@@ -1,4 +1,4 @@
-"""Phenotype fields hidden for each target phenotype to prevent label leakage (paper, Table 2).
+"""Phenotype fields hidden for each target phenotype to prevent label leakage (paper, Table 3).
 
 For each target (GBE ID), the map lists the target itself and the fields that would leak it
 (alternative codings, laterality variants, diagnosis age, closely related diagnoses).

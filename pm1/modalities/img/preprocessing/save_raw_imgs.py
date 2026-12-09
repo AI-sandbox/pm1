@@ -1,4 +1,4 @@
-"""Build PM1's raw retina image store (``IMG_DATA_PATH``, e.g. ``raw_img_data_v2.meta``).
+"""Build PM1's raw retina image store (``IMG_DATA_PATH``, e.g. ``raw_img_data.meta``).
 
 Merged from two research-code steps: a script that transformed every image in the retina
 folder and saved per-eye ``.npy`` arrays, and a notebook that unioned the two eyes into one
@@ -9,21 +9,21 @@ layout and sample order.
 Input (``img_data_dir``, same folder as ``encoder.img_to_emb --data-path``):
     <img_data_dir>/phenotypes.csv   # columns: image_id, dataset_ID, "right eye" (0/1), ...
     <img_data_dir>/<image_id>.png
-``dataset_ID`` is the per-sample key (``{dataset}_{sample_id}``, e.g. ``ukb_1000171``); it must
+``dataset_ID`` is the per-sample key (``{dataset}_{sample_id}``, e.g. ``ukb_0000001``); it must
 match the ``sample_ids`` of the image embeddings and PM1's other modalities.
 
 Output in ``out_dir``:
-    raw_img_data_v2.dat    float16 memmap, shape (N, 2, 3, R, R); eye axis is [left, right];
+    raw_img_data.dat    float16 memmap, shape (N, 2, 3, R, R); eye axis is [left, right];
                            images resized (bilinear) + center-cropped to R and
                            ImageNet-normalized; zeros where an eye is missing
-    raw_img_data_v2.meta   pickle: {"data_path", "mmap_path", "shape", "dtype", "sample_ids",
+    raw_img_data.meta   pickle: {"data_path", "mmap_path", "shape", "dtype", "sample_ids",
                            "missing" (N, 2) bool, "load_mode": "mmap"}
 Sample order: left-eye samples in ``phenotypes.csv`` order, then right-only samples.
 
 Example (from the repo root):
-    uv run --with datasets --with timm python -m pm1.modalities.img.preprocessing.save_raw_imgs \\
+    uv run --extra img python -m pm1.modalities.img.preprocessing.save_raw_imgs \\
         --img_data_dir /path/to/retinas --out_dir /path/to/pm1_data
-    # then set IMG_DATA_PATH=/path/to/pm1_data/raw_img_data_v2.meta
+    # then set IMG_DATA_PATH=/path/to/pm1_data/raw_img_data.meta
 """
 
 import pickle
@@ -113,8 +113,8 @@ def main(
         collate_fn=collate_fn
     )
 
-    out_X_path = out_dir / "raw_img_data_v2.dat"
-    out_meta_path = out_dir / "raw_img_data_v2.meta"
+    out_X_path = out_dir / "raw_img_data.dat"
+    out_meta_path = out_dir / "raw_img_data.meta"
     shape = (N, 2, 3, resolution, resolution)
     X = np.memmap(out_X_path, mode="w+", dtype=np.float16, shape=shape, order="C")
     X[...] = 0.0
@@ -133,7 +133,7 @@ def main(
 
     meta = {
         "data_path": str(out_X_path),  # read by pm1.fusion_model.data.mod_dataset
-        "mmap_path": str(out_X_path),  # legacy key
+        "mmap_path": str(out_X_path),
         "shape": tuple(shape),
         "dtype": str(np.dtype("float16")),
         "sample_ids": global_sids,

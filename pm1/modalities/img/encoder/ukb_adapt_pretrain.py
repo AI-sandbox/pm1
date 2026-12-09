@@ -14,13 +14,11 @@ Input layout (``--target_data_dir``):
 Only rows with ``dataset == "ukb"`` are used (``get_dataloader(datasets='ukb', ...)``), so
 image ids should look like ``ukb_{left|right}_{sample_id}``.
 
-PM1 used (from the repo root):
-    uv run --with peft --with timm --with datasets --with huggingface-hub \\
-        python -m pm1.modalities.img.encoder.ukb_adapt_pretrain \\
-        --target_data_dir /path/to/retinas --norm_pix_loss --lora_r 16 [--use_wandb]
+Example (paper settings, run from the repo root):
+    uv run --extra img python -m pm1.modalities.img.encoder.ukb_adapt_pretrain \\
+        --target_data_dir <img_dir> --norm_pix_loss [--use_wandb]
 
-W&B logging is optional (``--use_wandb``; ``wandb`` is then imported lazily and must be
-installed, e.g. ``--with wandb``). Set ``HF_TOKEN`` in ``.env`` if the Hugging Face repo requires authentication.
+W&B logging is optional (``--use_wandb``). Set ``HF_TOKEN`` in ``.env`` if the Hugging Face repo requires authentication.
 """
 
 import argparse
@@ -309,22 +307,6 @@ def adapt_mae_with_lora(args):
         except Exception as e:
             print(f"Could not save final LoRA to W&B artifacts: {e}")
 
-    if args.save_merged_model:  # Changed from save_merged_encoder
-        print("Merging LoRA weights into the MAE model...")
-        merged_mae_model = peft_mae_model.merge_and_unload()
-        merged_model_path = os.path.join(args.output_dir, "adapted_full_mae_merged.pth")
-        torch.save(merged_mae_model.state_dict(), merged_model_path)
-        print(f"Full adapted MAE model saved to {merged_model_path}")
-        # To get just the encoder part after merging for downstream tasks:
-        # adapted_encoder_state_dict = {k: v for k, v in merged_mae_model.state_dict().items() if not k.startswith('decoder_')}
-        # (or more precisely based on MaskedAutoencoderViT's parameter names for encoder parts)
-        # torch.save(adapted_encoder_state_dict, os.path.join(args.output_dir, "adapted_encoder_only_from_merged_mae.pth"))
-        if args.use_wandb:
-            try:
-                wandb.save(merged_model_path)
-            except Exception as e:
-                print(f"Could not save merged model to W&B artifacts: {e}")
-
     if args.use_wandb:
         wandb.finish()
     print("Adaptation process complete.")
@@ -364,7 +346,6 @@ if __name__ == '__main__':
     parser.add_argument('--lr', type=float, default=1e-4)
     parser.add_argument('--device', type=str, default='cuda' if torch.cuda.is_available() else 'cpu')
     parser.add_argument('--save_interval', type=int, default=5)
-    parser.add_argument('--save_merged_model', action='store_true', help='Save the MAE model with LoRA weights merged')
 
     # W&B Params
     parser.add_argument('--use_wandb', action='store_true', help="Flag to enable W&B logging")

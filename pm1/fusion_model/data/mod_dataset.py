@@ -111,9 +111,6 @@ class ModalityConfig:
             mod_id=self.id,
         )
 
-        seq_mask_prob = self.mask_prob / self.seq_len
-        self.seq_mask_probs = t.tensor([seq_mask_prob] * self.seq_len, dtype=t.float32)
-
         if self.d_mod is not None:
             self.d_mod = [
                 tuple(d) if isinstance(d, (list, tuple)) else (d,)
@@ -491,30 +488,6 @@ class PhenoData(ModalityData):
         if raw_missing_mask is not None:
             out["raw_missing_mask"] = raw_missing_mask
         return out
-
-    def get_sample_weights(self, idxs: npt.NDArray, target_idxs: npt.NDArray):
-        assert self.raw_data is not None, "Raw data must be initialized for getting sampling weights"
-        assert self.isna is not None, "Isna must be initialized for getting sampling weights"
-
-        idxs_t = t.as_tensor(idxs, dtype=t.long)
-        raw_missing_mask = self.raw_missing.index_select(0, idxs_t) if self.raw_missing is not None else None
-        data = self._get_raw(idxs_t, raw_missing_mask)
-        raw = data["raw"]           # N 1 P
-        isna = data["isna_mask"]    # N 1 P
-
-        target_idxs = t.as_tensor(target_idxs, dtype=t.long, device=raw.device)
-        raw_target = raw[:, 0, target_idxs]    # N T
-        isna_target = isna[:, 0, target_idxs]  # N T
-
-        valid = ~isna_target
-        valid_raw_target = raw_target[valid]
-        is_binary = ((valid_raw_target == 0.0) | (valid_raw_target == 1.0)).all().item()
-        if not is_binary:
-            unique_vals = t.unique(valid_raw_target)
-            logger.warning(f"Non-binary phenotype values found in target_idxs, unique values: {unique_vals.cpu().numpy()}")
-
-        positives = (raw_target == 1.0) & valid
-        return positives.sum(dim=1).to(dtype=t.float32)
 
 class PwayData(ModalityData):
     def __init__(

@@ -10,7 +10,7 @@ from jaxtyping import Float
 @dataclass
 class ImgDecoderConfig:
     d_model: int = 768
-    d_img: int = 224 ####299
+    d_img: int = 224
     patch: int = 16
     seq_img: int = 2
     token_to_img_idx: List[int] | None = None
@@ -20,23 +20,6 @@ class ImgDecoderConfig:
     n_heads: int = 8
     mlp_ratio: float = 4.0
     dropout: float = 0.0
-    refine: bool = True
-    refine_ch: int = 64
-    refine_blocks: int = 2
-
-class ResBlock(nn.Module):
-    def __init__(self, ch: int):
-        super().__init__()
-        self.conv1 = nn.Conv2d(ch, ch, 3, padding=1)
-        self.gn1 = nn.GroupNorm(8, ch)
-        self.conv2 = nn.Conv2d(ch, ch, 3, padding=1)
-        self.gn2 = nn.GroupNorm(8, ch)
-        self.act = nn.SiLU(inplace=True)
-
-    def forward(self, x: t.Tensor) -> t.Tensor:
-        h = self.act(self.gn1(self.conv1(x)))
-        h = self.gn2(self.conv2(h))
-        return self.act(x + h)
 
 class ImgDecoder(nn.Module):
     def __init__(self, cfg: ImgDecoderConfig):
@@ -100,19 +83,6 @@ class ImgDecoder(nn.Module):
 
         # patch -> pixels
         self.to_pixels = nn.Linear(cfg.d_dec, self.patch_dim)
-
-        # optional conv refine in pixel space
-        if cfg.refine:
-            ch = cfg.refine_ch
-            self.refine_net = nn.Sequential(
-                nn.Conv2d(3, ch, 3, padding=1),
-                nn.GroupNorm(8, ch),
-                nn.SiLU(inplace=True),
-                *[ResBlock(ch) for _ in range(cfg.refine_blocks)],
-                nn.Conv2d(ch, 3, 3, padding=1),
-            )
-        else:
-            self.refine_net = None
 
     def unpatchify(self, patches: t.Tensor) -> t.Tensor:
         """
@@ -178,10 +148,5 @@ class ImgDecoder(nn.Module):
 
         patches = self.to_pixels(tok)                # (B*S, N, 3*P*P)
         img = self.unpatchify(patches)              # (B*S, 3, H, W)
-
-        # refine & clamp to [0,1]
-        if self.refine_net is not None:
-            img = img + self.refine_net(img)
-
         img = img.view(B, self.cfg.seq_img, 3, self.cfg.d_img, self.cfg.d_img)
         return img

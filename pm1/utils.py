@@ -68,91 +68,6 @@ def maybe_prestart_fork_workers(train_loader, val_loader, device: t.device, is_m
     _ = iter(val_loader)
     return True
 
-def print_param_count(
-    *models, display_df=False, use_state_dict=False, display_max_rows=None, filename: str | None = None
-):
-    """
-    Print parameter counts and shapes for PyTorch models in a console-friendly format.
-    
-    Args:
-        *models: One or more PyTorch models
-        display_df: If True, returns DataFrame instead of printing (default: False)
-        use_state_dict: If True, includes buffers from state_dict() (default: False)
-        display_max_rows: Maximum rows to display (default: None = all rows)
-        filename: Optional file path to save parameter info as CSV (default: None)
-    """
-    df_list = []
-    
-    for i, model in enumerate(models, start=1):
-        total_params = sum([param.numel() for name, param in model.named_parameters()])
-        print(f"Model {i}, total params = {total_params:,}")
-        
-        iterator = model.state_dict().items() if use_state_dict else model.named_parameters()
-        param_data = [
-            {
-                f"name_{i}": name,
-                f"shape_{i}": str(tuple(param.shape)),
-                f"num_params_{i}": param.numel(),
-            }
-            for name, param in iterator
-        ]
-        
-        df = pd.DataFrame(param_data)
-        df_list.append(df)
-        
-        # Print parameters in a table format for this model
-        if not display_df:
-            print(f"\nParameter details for Model {i}:")
-            print(f"{'Parameter Name':<50} {'Shape':<20} {'Num Params'}")
-            print("-" * 80)
-            
-            # Sort by parameter size (largest first)
-            sorted_params = sorted(param_data, key=lambda x: x[f"num_params_{i}"], reverse=True)
-            
-            # Limit the number of rows displayed if specified
-            params_to_show = sorted_params[:display_max_rows] if display_max_rows else sorted_params
-            
-            for param in params_to_show:
-                name = param[f"name_{i}"]
-                shape = param[f"shape_{i}"]
-                num = param[f"num_params_{i}"]
-                print(f"{name:<50} {shape:<20} {num:,}")
-            
-            if display_max_rows and len(sorted_params) > display_max_rows:
-                print(f"... and {len(sorted_params) - display_max_rows} more parameters")
-            
-            print("-" * 80)
-    
-    # Create combined DataFrame
-    df = df_list[0] if len(df_list) == 1 else pd.concat(df_list, axis=1).fillna(0)
-    for i in range(1, len(models) + 1):
-        df[f"num_params_{i}"] = df[f"num_params_{i}"].astype(int)
-    
-    # Compare models if multiple models provided
-    if len(models) > 1:
-        param_shapes = [df[f"shape_{i}"].values.tolist() for i in range(1, len(models) + 1)]
-        param_shapes_sorted = [sorted(df[f"shape_{i}"].values.tolist()) for i in range(1, len(models) + 1)]
-        
-        if all([param_shapes[0] == param_shapes[i] for i in range(1, len(param_shapes))]):
-            print("All parameter shapes match, and are in the same order!")
-        elif all([param_shapes_sorted[0] == param_shapes_sorted[i] for i in range(1, len(param_shapes_sorted))]):
-            print("Models have the same parameter shapes, but they're in a different order.")
-        else:
-            print("Mismatch detected: models do not have the exact same parameter shapes (even up to permutations).")
-    
-    # Save to file if filename is provided
-    if filename is not None:
-        if filename.endswith('.csv'):
-            df.to_csv(filename, index=False)
-        else:
-            # Default to CSV if no extension or unrecognized extension
-            df.to_csv(filename + '.csv' if '.' not in filename else filename, index=False)
-        print(f"Parameter information saved to {filename}")
-    
-    # Return DataFrame if requested
-    if display_df:
-        return df
-
 def strip_module_prefix(sd: dict, prefixes=("module.", "_orig_mod.")) -> dict:
     out = {}
     for k, v in sd.items():
@@ -166,10 +81,6 @@ def strip_module_prefix(sd: dict, prefixes=("module.", "_orig_mod.")) -> dict:
                     break
         out[k] = v
     return out
-    
-def kl_div_loss(mu: Float[t.Tensor, "b d_latent"], logsigma: Float[t.Tensor, "b d_latent"]) -> float:
-    kl_div = (((2 * logsigma).exp() + mu.square() - 1) / 2) - logsigma
-    return kl_div.mean()
 
 def compute_confusion_matrix(
     label: Int32[t.Tensor, "n seq"],
@@ -192,25 +103,8 @@ def set_seed(seed: int, *, seed_cuda: bool = True):
     os.environ["PYTHONHASHSEED"] = str(seed)
     t.backends.cudnn.deterministic = True
 
-def unwrap_model(m: t.nn.Module) -> t.nn.Module:
-    if isinstance(m, t.nn.parallel.DistributedDataParallel):
-        m = m.module
-    # torch.compile returns an OptimizedModule with ._orig_mod
-    if hasattr(m, "_orig_mod"):
-        m = m._orig_mod
-    return m
-
 def is_dist() -> bool:
     return dist.is_available() and dist.is_initialized()
-
-def set_requires_grad(module: t.nn.Module, flag: bool):
-    for p in module.parameters():
-        p.requires_grad = flag
-
-def set_group_lr(optimizer: t.optim.Optimizer, group_name: str, lr: float):
-    for pg in optimizer.param_groups:
-        if pg.get("name") == group_name:
-            pg["lr"] = lr
 
 def get_rank() -> int:
     return dist.get_rank() if is_dist() else 0
@@ -232,29 +126,11 @@ def ddp_all_gather_object(obj):
     dist.all_gather_object(out, obj)
     return out
 
-def list_to_device(x, device, non_blocking=True):
-    return [t.to(device, non_blocking=non_blocking) for t in x]
-
 def safe_roc_auc(y_true_np: np.ndarray, y_score_np: np.ndarray) -> float:
     try:
         return float(roc_auc_score(y_true_np, y_score_np, average="macro"))
     except ValueError:
         return float("nan")
-
-@t.no_grad()
-def auc_from_hists(pos_hist, neg_hist):
-    # If no positives or no negatives, AUC undefined
-    P = pos_hist.sum().item()
-    N = neg_hist.sum().item()
-    if P == 0 or N == 0:
-        return float("nan")
-
-    # Approx AUC: sum over bins from high score to low score
-    # AUC = (sum_pos [neg_below + 0.5*neg_same]) / (P*N)
-    neg_cum_below = t.cumsum(neg_hist, dim=0) - neg_hist  # below current bin
-    contrib = pos_hist * (neg_cum_below + 0.5 * neg_hist)
-    auc = contrib.sum().item() / (P * N + 1e-12)
-    return float(auc)
 
 def build_pway_to_pheno_map(pway_path: str, pheno_ids: List[str]) -> np.ndarray:
     """Build a (n_pathways, n_phenos) 0/1 membership matrix from a pathway TSV.
@@ -330,8 +206,8 @@ def compute_geno_loss(
     ord_logits: Float[t.Tensor, "B G seq_max 2"], 
     labels: Float[t.Tensor, "B G seq_max"],
     loss_mask: Bool[t.Tensor, "B G seq_max"],
-    p2g_map: Float[t.Tensor, "p g"],
-    class_weights: Float[t.Tensor, "n_classes"],
+    p2g_map: Optional[Float[t.Tensor, "p g"]] = None,
+    class_weights: Optional[Float[t.Tensor, "n_classes"]] = None,
     eps: float = 1e-8,
 ):
     probs = PwayAE.get_probs(ord_logits) # B G seq_max 3
@@ -342,45 +218,12 @@ def compute_geno_loss(
     nll = -logp_y
     nll = t.where(loss_mask, nll, t.zeros_like(nll))
 
-    w_nll = nll * class_weights[x_safe]
-    g_loss = w_nll.sum(-1)
+    if class_weights is not None:
+        nll = nll * class_weights[x_safe]
 
-    snp_per_g = loss_mask.float().sum(-1)
-
-    p_num = g_loss @ p2g_map.T # b p (higher weight for more snps)
-    p_den = snp_per_g.sqrt() @ p2g_map.T # b p
-    p_loss = p_num / p_den.clamp(min=eps)
-    
-    return p_loss.mean(), {}
-
-def compute_pheno_loss(
-    logits: Float[t.Tensor, "B seq d_seq"], 
-    labels: Float[t.Tensor, "B seq d_seq"],
-    loss_mask: Bool[t.Tensor, "B seq d_seq"],
-    is_bin: Bool[t.Tensor, "1 seq d_seq"],
-    pheno_pos_weights: Optional[Float[t.Tensor, "d_seq"]] = None,
-    eps: float = 1e-8,
-):
-    bce_el = F.binary_cross_entropy_with_logits(logits, labels.float(), pos_weight=pheno_pos_weights, reduction="none")
-    mse_el = (logits - labels).pow(2)
-
-    is_cont = ~is_bin
-    bin_mask = loss_mask & is_bin
-    cont_mask = loss_mask & is_cont
-
-    bin_sum = (bce_el * bin_mask.float()).sum()
-    cont_sum = (mse_el * cont_mask.float()).sum()
-
-    bin_n = bin_mask.sum().clamp_min(1).float()
-    cont_n = cont_mask.sum().clamp_min(1).float()
-
-    bin_mean = bin_sum / (bin_n + eps)
-    cont_mean = cont_sum / (cont_n + eps)
-
-    total_n = (bin_n + cont_n).clamp_min(1.0)
-    total = (bin_sum + cont_sum) / (total_n + eps)
-
-    return total, {"bin_mean": float(bin_mean.detach().cpu()), "cont_mean": float(cont_mean.detach().cpu())}
+    n_valid = loss_mask.float().sum()
+    loss = t.where(n_valid > 0, nll.sum() / n_valid.clamp_min(1.0), ord_logits.sum() * 0.0)
+    return loss, {}
 
 def compute_pheno_loss_grouped(
     pheno_hat: t.Tensor,        # [B, 1, total_phenos]
@@ -389,8 +232,15 @@ def compute_pheno_loss_grouped(
     pheno_isna_mask: t.Tensor,  # [B, 1, total_phenos]
     categories: list,           # from build_category_info, sorted by slug
     pos_weights: Optional[t.Tensor] = None,  # [1, total_phenos] or None
+    pheno_resid: Optional[t.Tensor] = None,  # [B, 1, total_phenos] residualized continuous targets
+    pheno_covar: Optional[t.Tensor] = None,  # [B, 1, total_phenos] covariate-only prob predictions
 ) -> Tuple[t.Tensor, dict]:
-    """Per-category pheno reconstruction loss using compute_category_loss."""
+    """Per-category pheno reconstruction loss using compute_category_loss.
+
+    When pheno_resid and pheno_covar are supplied (paper Appendix E.4), continuous
+    traits are scored against their covariate-residualized targets and binary
+    logits are offset by the fixed covariate-only log-odds.
+    """
     device = pheno_hat.device
     cat_losses = []
     total_bin_loss = 0.0
@@ -402,9 +252,23 @@ def compute_pheno_loss_grouped(
         cont_split = int(cat['cont_binary_split'])
 
         yhat_i     = pheno_hat[:, 0, src_idx]           # [B, n_i]
-        target_i   = pheno_raw[:, 0, src_idx]           # [B, n_i]
+        raw_i      = pheno_raw[:, 0, src_idx]           # [B, n_i]
         isna_i     = pheno_isna_mask[:, 0, src_idx]     # [B, n_i]
         observed_i = pheno_loss_mask[:, i, None] & ~isna_i  # [B, n_i]
+
+        if pheno_resid is not None and cont_split > 0:
+            resid_cont = t.nan_to_num(pheno_resid[:, 0, src_idx[:cont_split]], nan=0.0)
+            target_i = t.cat([resid_cont, raw_i[:, cont_split:]], dim=1) if cont_split < raw_i.shape[1] else resid_cont
+        else:
+            target_i = raw_i
+
+        if pheno_covar is not None and cont_split < yhat_i.shape[1]:
+            covar_bin = t.nan_to_num(
+                pheno_covar[:, 0, src_idx[cont_split:]].float(), nan=0.5
+            ).clamp(1e-7, 1.0 - 1e-7)
+            covar_logit = t.logit(covar_bin).to(dtype=yhat_i.dtype)
+            bin_hat = yhat_i[:, cont_split:] + covar_logit
+            yhat_i = t.cat([yhat_i[:, :cont_split], bin_hat], dim=1) if cont_split > 0 else bin_hat
 
         n_i = len(cat['source_indices'])
         mean_i = t.zeros(n_i, device=device, dtype=t.float32)
@@ -557,109 +421,6 @@ def reduce_seq_mask_to_raw_seq(
 
     return t.stack(reduced, dim=1)
 
-def expand_raw_seq_mask_to_seq(
-    raw_mask: Bool[t.Tensor, "B r"],
-    seq_to_raw_seq_idx: list[int] | None,
-    seq_len: int,
-) -> Bool[t.Tensor, "B s"]:
-    if seq_to_raw_seq_idx is None:
-        if raw_mask.shape[1] != seq_len:
-            raise ValueError(
-                f"Raw mask width {raw_mask.shape[1]} does not match sequence length {seq_len}"
-            )
-        return raw_mask
-
-    idx = t.as_tensor(seq_to_raw_seq_idx, dtype=t.long, device=raw_mask.device)
-    if idx.numel() != seq_len:
-        raise ValueError(
-            f"seq_to_raw_seq_idx length {idx.numel()} does not match sequence length {seq_len}"
-        )
-
-    return raw_mask.index_select(dim=1, index=idx)
-
-def _block_dim_candidates(grid: int, target_tokens: int) -> list[tuple[int, int]]:
-    best_diff = None
-    candidates: list[tuple[int, int]] = []
-    for height in range(1, grid + 1):
-        for width in range(1, grid + 1):
-            diff = abs((height * width) - target_tokens)
-            if best_diff is None or diff < best_diff:
-                best_diff = diff
-                candidates = [(height, width)]
-            elif diff == best_diff:
-                candidates.append((height, width))
-    return candidates
-
-def sample_img_pretrain_loss_mask(
-    cfg: "ModalityConfig",
-    missing_mask: Bool[t.Tensor, "B seq"],
-    *,
-    strategy: Literal["token", "eye", "block", "mixed_eye_block"] = "token",
-    mix_prob: float = 0.5,
-    block_mask_ratio: float = 0.5,
-    always_mask: bool = False,
-) -> tuple[Bool[t.Tensor, "B seq"], str]:
-    if always_mask:
-        # Ablation: reconstruct every present token, regardless of eye/block strategy.
-        return sample_loss_mask(cfg, missing_mask, always_mask=True), "always"
-
-    if strategy == "token":
-        return sample_loss_mask(cfg, missing_mask), "token"
-
-    if strategy == "mixed_eye_block":
-        strategy = "eye" if random.random() < mix_prob else "block"
-
-    raw_seq_len = int(cfg.raw_seq_len or cfg.seq_len)
-    raw_missing_mask = reduce_seq_mask_to_raw_seq(
-        missing_mask,
-        cfg.seq_to_raw_seq_idx,
-        raw_seq_len,
-        reduce="all",
-    )
-    raw_loss_mask = (t.rand((missing_mask.shape[0], raw_seq_len), device=missing_mask.device) < float(cfg.mask_prob))
-    raw_loss_mask = raw_loss_mask & ~raw_missing_mask
-
-    if strategy == "eye":
-        seq_loss_mask = expand_raw_seq_mask_to_seq(raw_loss_mask, cfg.seq_to_raw_seq_idx, cfg.seq_len)
-        return seq_loss_mask & ~missing_mask, "eye"
-
-    if strategy != "block":
-        raise ValueError(f"Unsupported image pretraining mask strategy: {strategy}")
-
-    token_grid = int(cfg.token_pool_grid or 1)
-    if token_grid <= 1:
-        seq_loss_mask = expand_raw_seq_mask_to_seq(raw_loss_mask, cfg.seq_to_raw_seq_idx, cfg.seq_len)
-        return seq_loss_mask & ~missing_mask, "eye"
-
-    target_tokens = int(round(block_mask_ratio * (token_grid * token_grid)))
-    target_tokens = max(1, min((token_grid * token_grid) - 1, target_tokens))
-    candidates = _block_dim_candidates(token_grid, target_tokens)
-
-    if cfg.seq_to_raw_seq_idx is None:
-        raise ValueError("Grouped image block masking requires seq_to_raw_seq_idx")
-
-    idx = t.as_tensor(cfg.seq_to_raw_seq_idx, dtype=t.long, device=missing_mask.device)
-    seq_loss_mask = t.zeros_like(missing_mask)
-    for raw_idx in range(raw_seq_len):
-        positions = (idx == raw_idx).nonzero(as_tuple=False).flatten()
-        if positions.numel() == 0:
-            raise ValueError(f"No sequence positions map to raw index {raw_idx}")
-        if positions.numel() != token_grid * token_grid:
-            raise ValueError(
-                f"Expected {token_grid * token_grid} tokens for raw index {raw_idx}, got {positions.numel()}"
-            )
-
-        batch_idxs = raw_loss_mask[:, raw_idx].nonzero(as_tuple=False).flatten().tolist()
-        for batch_idx in batch_idxs:
-            block_h, block_w = random.choice(candidates)
-            top = 0 if block_h == token_grid else random.randint(0, token_grid - block_h)
-            left = 0 if block_w == token_grid else random.randint(0, token_grid - block_w)
-            block = t.zeros((token_grid, token_grid), dtype=t.bool, device=missing_mask.device)
-            block[top:top + block_h, left:left + block_w] = True
-            seq_loss_mask[batch_idx, positions] = block.flatten()
-
-    return seq_loss_mask & ~missing_mask, "block"
-
 def img_seq_mask_to_pixel_mask(
     mask: Bool[t.Tensor, "B seq"],
     cfg: "ModalityConfig",
@@ -700,46 +461,33 @@ def compute_loss(
     logits: t.Tensor,
     labels: t.Tensor,
     loss_mask: t.Tensor,
-    mod: Literal["geno", "pheno", "img"],
+    mod: Literal["geno", "img"],
     geno_class_weights: Optional[Float[t.Tensor, "n_classes"]] = None,
-    is_bin: Optional[Bool[t.Tensor, "1 seq d_seq"]] = None,
     p2g_map: Optional[Float[t.Tensor, "p g"]] = None,
-    pos_weights: Optional[Float[t.Tensor, "d_seq"]] = None,
     img_pixel_mask: Optional[Bool[t.Tensor, "B raw_seq 1 H W"]] = None,
 ):
     if mod == "geno":
         assert geno_class_weights is not None, "Need geno class weights to compute geno loss"
-        assert p2g_map is not None, "Need p2g mapping to compute geno loss"
         return compute_geno_loss(
             logits,
             labels,
             loss_mask,
             p2g_map=p2g_map,
-            class_weights=geno_class_weights
+            class_weights=geno_class_weights,
         )
-    elif mod == "pheno":
-        assert is_bin is not None, "Need ordinary class weights to compute geno loss"
-        return compute_pheno_loss(
-            logits,
-            labels,
-            loss_mask,
-            is_bin,
-            pos_weights   
-        )
-    else:
+    if mod == "img":
         return compute_img_loss(
             logits,
             labels,
             loss_mask,
             pixel_mask=img_pixel_mask,
         )
+    raise ValueError(f"Unsupported mod for compute_loss: {mod!r}")
 
 @t.no_grad()
 def init_counts(
     mods: List[Literal["geno", "pheno", "img"]] | Literal["geno", "pheno", "img"], 
     device, 
-    approx_rocauc: bool = True,
-    n_bins: int = 2000,
 ):
     if not isinstance(mods, list):
         mods = [mods]
@@ -759,14 +507,8 @@ def init_counts(
 
             counts[mod]["cont_sse"] = t.zeros((), device=device, dtype=t.float32)
             counts[mod]["cont_total"] = t.zeros((), device=device, dtype=t.long)
-            
-            if approx_rocauc:
-                counts[mod]["n_bins"] = t.as_tensor(n_bins, device=device, dtype=t.long)
-                counts[mod]["pos_hist"] = t.zeros((n_bins,), device=device, dtype=t.long)
-                counts[mod]["neg_hist"] = t.zeros((n_bins,), device=device, dtype=t.long)
-            else:
-                counts[mod]["scores"] = [] 
-                counts[mod]["labels"] = []
+            counts[mod]["scores"] = [] 
+            counts[mod]["labels"] = []
         else: # img
             counts[mod]["ssim_sum"] = t.zeros((), device=device, dtype=t.float32)
             counts[mod]["ssim_total"] = t.zeros((), device=device, dtype=t.long)
@@ -774,16 +516,10 @@ def init_counts(
     return counts
 
 def scale_posw(w: t.Tensor, wtop: float | None):
-    if wtop is None:
-        return w
-
-    wmax = w.max().sqrt()
-    if wmax <= 1.0:
-        w_scaled = w
-    else:
-        w_scaled = w.sqrt() * wtop / wmax
-        w_scaled = w_scaled.clamp(min=1.0)  
-    
+    """Square root of the control-to-case ratio, capped at wtop (paper Appendix E.4)."""
+    w_scaled = w.clamp_min(1.0).sqrt()
+    if wtop is not None:
+        w_scaled = w_scaled.clamp_max(float(wtop))
     return w_scaled.squeeze(0)
 
 @t.no_grad()
@@ -794,8 +530,7 @@ def update_counts(
     loss_mask: t.Tensor,
     mod: Literal["geno", "pheno", "img"],
     is_bin: Optional[t.Tensor] = None,
-    approx_rocauc: bool = True,
-    p2g_map: t.Tensor = None
+    p2g_map: t.Tensor = None,
 ):
     if mod == "geno":
         probs = PwayAE.get_probs(logits) # B G max_seq 3
@@ -841,26 +576,8 @@ def update_counts(
 
             counts["pheno"]["bin_correct"] += (preds[pheno_bin_mask] == labels[pheno_bin_mask]).sum().to(t.long)
             counts["pheno"]["bin_total"] += pheno_bin_mask.sum().to(t.long)
-            
-            if approx_rocauc:
-                n_bins = int(counts["pheno"]["n_bins"].item())
-                scores_m = scores[pheno_bin_mask]
-                labels_m = labels[pheno_bin_mask]
-
-                if scores_m.numel() > 0:
-                    s = scores_m.clamp_(0.0, 1.0)
-                    bin_ids = t.floor(s * n_bins).to(t.long).clamp_(0, n_bins - 1)
-
-                    pos = (labels_m >= 0.5)
-                    neg = ~pos
-
-                    if pos.any():
-                        counts["pheno"]["pos_hist"] += t.bincount(bin_ids[pos], minlength=n_bins).to(counts["pheno"]["pos_hist"].dtype)
-                    if neg.any():
-                        counts["pheno"]["neg_hist"] += t.bincount(bin_ids[neg], minlength=n_bins).to(counts["pheno"]["neg_hist"].dtype)
-            else:
-                counts[mod]["scores"].append(scores[pheno_bin_mask].detach().float().cpu())
-                counts[mod]["labels"].append(labels[pheno_bin_mask].detach().float().cpu())
+            counts[mod]["scores"].append(scores[pheno_bin_mask].detach().float().cpu())
+            counts[mod]["labels"].append(labels[pheno_bin_mask].detach().float().cpu())
 
         if pheno_cont_mask.any():
             se = (logits - labels).pow(2)
@@ -893,7 +610,6 @@ def compute_metrics(
     *,
     geno_cw: Optional[t.Tensor] = None,
     prefix: str,
-    approx_rocauc: bool = True,
     eps: float = 1e-8
 ):
     if not isinstance(mods, list):
@@ -961,24 +677,17 @@ def compute_metrics(
 
             metrics[f"{prefix}/pheno/bin_acc_masked"] = ph_bin_acc
             metrics[f"{prefix}/pheno/cont_mse_masked"] = ph_cont_mse
-            
-            if approx_rocauc:
-                ddp_all_reduce_sum(counts["pheno"]["pos_hist"])
-                ddp_all_reduce_sum(counts["pheno"]["neg_hist"])
 
-                ph_bin_auc = auc_from_hists(counts["pheno"]["pos_hist"], counts["pheno"]["neg_hist"])
-                metrics[f"{prefix}/pheno/bin_rocauc_hist_masked"] = ph_bin_auc
-            else:
-                scores_local = t.cat(counts["pheno"]["scores"]) if len(counts["pheno"]["scores"]) else t.empty(0)
-                labels_local = t.cat(counts["pheno"]["labels"]) if len(counts["pheno"]["labels"]) else t.empty(0)
+            scores_local = t.cat(counts["pheno"]["scores"]) if len(counts["pheno"]["scores"]) else t.empty(0)
+            labels_local = t.cat(counts["pheno"]["labels"]) if len(counts["pheno"]["labels"]) else t.empty(0)
 
-                gathered = ddp_all_gather_object((scores_local, labels_local))
+            gathered = ddp_all_gather_object((scores_local, labels_local))
 
-                all_scores = t.cat([s for (s, _) in gathered if s.numel() > 0]).numpy()
-                all_labels = t.cat([l for (_, l) in gathered if l.numel() > 0]).numpy()
+            all_scores = t.cat([s for (s, _) in gathered if s.numel() > 0]).numpy()
+            all_labels = t.cat([l for (_, l) in gathered if l.numel() > 0]).numpy()
 
-                ph_bin_auc = safe_roc_auc(all_labels, all_scores)  # y_true, y_score
-                metrics[f"{prefix}/pheno/bin_rocauc_masked"] = ph_bin_auc
+            ph_bin_auc = safe_roc_auc(all_labels, all_scores)  # y_true, y_score
+            metrics[f"{prefix}/pheno/bin_rocauc_masked"] = ph_bin_auc
 
         else: # img
             ddp_all_reduce_sum(counts["img"]["ssim_sum"])
@@ -1001,8 +710,8 @@ def sample_loss_mask(
 ) -> Bool[t.Tensor, "B seq"]:
     """
     Returns bool mask [B, S] where True means "include token in loss / corrupt this token".
-    - per_sequence: independent per (b, s) using cfg.seq_mask_probs
-    - per_modality: one Bernoulli per sample, expanded to all sequences
+    - per_sequence: independent Bernoulli per (b, s) with probability cfg.mask_prob
+    - per_modality: one Bernoulli per sample, expanded to all sequence tokens
     """
     device = dm.device 
     B, seq_len = dm.shape
@@ -1020,13 +729,8 @@ def sample_loss_mask(
     if cfg.mask_mode == "per_modality":
         lm = (t.rand((B,), device=device) < float(cfg.mask_prob))  # B
         lm = lm[:, None].expand(B, seq_len)
-    else:
-        r = t.rand((B, seq_len), device=device)
-        if cfg.mask_mode == "per_modality_balanced":
-            probs = cfg.seq_mask_probs.to(device=device) 
-        else: # per_sequence 
-            probs = t.full((seq_len,), cfg.mask_prob, device=device, dtype=r.dtype)
-        lm = r < probs[None, :]
+    else:  # per_sequence
+        lm = t.rand((B, seq_len), device=device) < float(cfg.mask_prob)
 
     return lm & ~dm
 

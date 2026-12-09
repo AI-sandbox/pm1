@@ -9,7 +9,7 @@ phenotype named by its GBE id (``INI50``, ``HC326``, ``BIN_FC1002306``, ...). Bi
 (``#FID``, ``population``, ``split``, ``split_nonWB``, ``age0``-``age3``, ``N_CNV``, ``LEN_CNV``, ``Array``) and
 all ``PC*`` columns are dropped if present.
 
-Processing (identical to the paper pipeline):
+Processing:
     * drop the duplicate-IID rows whose ``population`` is ``-9``, rename ``IID`` -> ``ID``;
     * drop ``PC*`` columns and ``Global_PC{n_pcs+1}``...;
     * binary columns = columns whose values all lie in {1, 2, -9}; recode 1 -> 0, 2 -> 1;
@@ -112,16 +112,8 @@ def clean_master(master_df: pd.DataFrame, n_pcs: int = 10) -> pd.DataFrame:
 
     quant_cols = [col for col in master_df.columns if col not in binary_cols + ["ID", "sex"]]
     logger.info(f"Quantitative columns (z-scored on the full master file): {len(quant_cols)}")
-    master_df[quant_cols] = master_df[quant_cols].astype(float)
-    # Columns read as strings (e.g. because they contain "NA") keep "-9" as a value: the paper pipeline z-scores
-    # them as -9.0 (e.g. BMI). Kept for reproducibility; flagged here.
-    n_minus9 = (master_df[quant_cols] == -9).sum()
-    n_minus9 = n_minus9[n_minus9 > 0]
-    if len(n_minus9):
-        logger.warning(
-            f"{len(n_minus9)} quantitative columns still contain -9 (string-typed in the master file), treated "
-            f"as real values: {n_minus9.sort_values(ascending=False).head(10).to_dict()}"
-        )
+    num_cols = quant_cols + (["sex"] if "sex" in master_df.columns else [])
+    master_df[num_cols] = master_df[num_cols].astype(float).replace(-9.0, np.nan)
     means = master_df[quant_cols].mean()
     stds = master_df[quant_cols].std()
     master_df[quant_cols] = (master_df[quant_cols] - means) / stds

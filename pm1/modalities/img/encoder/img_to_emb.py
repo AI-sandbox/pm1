@@ -1,25 +1,24 @@
-"""Extract RETFound image embeddings (optionally LoRA-adapted) from a folder of retina images.
+"""Extract RETFound MAE image embeddings (optionally LoRA-adapted) from a folder of retina images.
 
-Load a RETFound checkpoint (MAE or DINOv2) from Hugging Face, optionally apply PEFT LoRA
-adapters (from ``ukb_adapt_pretrain``) or a merged checkpoint, run the encoder on a retina
-image folder, and pickle the embeddings. Supports left/right/both-eye handling.
+Load the RETFound MAE checkpoint from Hugging Face, optionally apply PEFT LoRA
+adapters (from ``ukb_adapt_pretrain``), run the encoder on a retina image folder,
+and pickle the embeddings. Supports left/right/both-eye handling.
 
 Input layout (``--data-path``):
     <data-path>/phenotypes.csv              # must contain an ``image_id`` column
     <data-path>/<image_id>[.png]            # one PNG per image_id
 ``image_id`` must be ``{dataset}_{left|right}_{sample_id}[.png]`` (exactly two underscores,
-e.g. ``ukb_left_1000171.png``); the per-sample key is ``{dataset}_{sample_id}``. Images are resized
+e.g. ``ukb_left_0000001.png``); the per-sample key is ``{dataset}_{sample_id}``. Images are resized
 (bilinear) + center-cropped to 224 and ImageNet-normalized.
 
 Outputs are written next to the data folder (in ``dirname(--data-path)``):
-  * ``--token-pool-grid 1``: ``retinas_embeddings_{model}{suffix}_{side}.pkl`` with
+  * ``--token-pool-grid 1``: ``retinas_embeddings_mae{suffix}_{side}.pkl`` with
     ``{"sample_ids": (N,) object array, "data": (N, D) or (N, 2D) tensor}``.
   * ``--token-pool-grid G > 1``: one pickle per token,
-    ``retinas_embeddings_{model}{suffix}_grid{G}_{eye}_r{RR}c{CC}.pkl``, each with
+    ``retinas_embeddings_mae{suffix}_grid{G}_{eye}_r{RR}c{CC}.pkl``, each with
     ``{"sample_ids": (N,) object array, "data": (N, 1024) float16}``; tokens are the
     G x G adaptive-average-pooled patch tokens (+ final norm) of each eye.
-  ``{suffix}`` is ``lora_adapted_<basename of --lora-adapter-dir>`` (or
-  ``merged_adapted_<basename of --merged-checkpoint>``) and ``{side}`` is
+  ``{suffix}`` is ``lora_adapted_<basename of --lora-adapter-dir>`` and ``{side}`` is
   ``left``/``right``/``combined``.
 
 PM1's image embeddings (32 tokens, left/right x r00c00..r03c03) were produced with the
@@ -29,15 +28,14 @@ samples with that eye (``--side both`` keeps only samples with both eyes). Point
 ``<parent>/retinas_embeddings_maelora_adapted_lora_full_mae_adapters_final_grid4_{}.pkl``.
 
 Example (from the repo root):
-    uv run --with peft --with timm --with datasets --with huggingface-hub \\
-        python -m pm1.modalities.img.encoder.img_to_emb \\
+    uv run --extra img python -m pm1.modalities.img.encoder.img_to_emb \\
         --data-path /path/to/retinas \\
-        --lora-adapter-dir ukb_adapt_output/<run>/lora_full_mae_adapters_final \\
+        --lora-adapter-dir ukb_adapt_output/lora_full_mae_adapters_final \\
         --token-pool-grid 4 --side left
     # ...then the same command with --side right
 
-Downloads ``YukunZhou/RETFound_mae_natureCFP`` (or ``YukunZhou/RETFound_dinov2_meh``) from
-the Hugging Face Hub; set ``HF_TOKEN`` in ``.env`` if the repo requires authentication.
+Downloads ``YukunZhou/RETFound_mae_natureCFP`` from the Hugging Face Hub;
+set ``HF_TOKEN`` in ``.env`` if the repo requires authentication.
 """
 
 import os
@@ -47,7 +45,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import torch
-import torch.nn as nn
 from tqdm.auto import tqdm
 from huggingface_hub import hf_hub_download
 import pickle
@@ -64,13 +61,7 @@ from pm1.modalities.img.encoder.token_pooling import (
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Extract embeddings from RETFound models (dinov2 or mae), optionally with LoRA adapters."
-    )
-    parser.add_argument(
-        "--model", "-m",
-        choices=["dinov2", "mae"],
-        default="mae",
-        help="Which RETFound model to use: 'dinov2' or 'mae'."
+        description="Extract embeddings from RETFound MAE, optionally with LoRA adapters."
     )
     parser.add_argument(
         "--data-path", "-d",
@@ -102,62 +93,36 @@ def parse_args():
         help="(optional) path to a PEFT LoRA adapter folder from `save_pretrained()`."
     )
     parser.add_argument(
-        "--merged-checkpoint",
-        type=str,
-        default=None,
-        help="(optional) path to a fully merged .pth checkpoint (from `merge_and_unload()`)."
-    )
-    parser.add_argument(
         "--token-pool-grid",
         type=int,
-        default=1,
-        help="Spatial token grid per eye after patch compression. 1 keeps one token per eye; 4 gives 16 tokens per eye.",
+        default=4,
+        help="Spatial token grid per eye after patch compression (paper: 4 -> 16 tokens per eye).",
     )
     return parser.parse_args()
 
 
-def prepare_model(model_choice, chkpt_path, device, args):
-    # Load base RETFound model
+def prepare_model(chkpt_path, device, args):
     torch.serialization.add_safe_globals([argparse.Namespace])
-    if model_choice == "mae":
-        arch = 'vit_large_patch16'
-        ckpt = torch.load(chkpt_path, map_location='cpu', weights_only=True)
-        m = models.RETFound_mae(
-            img_size=224,
-            num_classes=5,
-            drop_path_rate=0,
-            global_pool=True,
-        )
-        m.load_state_dict(ckpt['model'], strict=False)
-    else:
-        arch = 'dinov2_large'
-        ckpt = torch.load(chkpt_path, map_location='cpu', weights_only=True)
-        m = models.RETFound_dinov2(
-            num_classes=5,
-            drop_path_rate=0,
-            args=None,
-        )
-        m.load_state_dict(ckpt['teacher'], strict=False)
+    ckpt = torch.load(chkpt_path, map_location='cpu', weights_only=True)
+    m = models.RETFound_mae(
+        img_size=224,
+        num_classes=5,
+        drop_path_rate=0,
+        global_pool=True,
+    )
+    m.load_state_dict(ckpt['model'], strict=False)
 
-    # Move to device and use channels_last for efficiency
     m = m.to(device)
     m = m.to(memory_format=torch.channels_last)
 
-    # Optionally load LoRA adapters
     if args.lora_adapter_dir:
-        # stitches in your LoRA adapters without merging
         m = PeftModel.from_pretrained(m, args.lora_adapter_dir)
-        m = m.to(device)
-    # Or, optionally load a merged checkpoint
-    elif args.merged_checkpoint:
-        sd = torch.load(args.merged_checkpoint, map_location='cpu')
-        m.load_state_dict(sd, strict=False)
         m = m.to(device)
 
     m.eval()
     if args.token_pool_grid == 1:
         m = torch.compile(m)
-    return m, arch
+    return m
 
 
 def parse_image_id(iid: str) -> tuple[str, str, str, str]:
@@ -217,32 +182,22 @@ def main():
     load_dotenv()
     args = parse_args()
 
-    # choose checkpoint repo & filename
-    if args.model == "mae":
-        repo_id = "YukunZhou/RETFound_mae_natureCFP"
-        filename = "RETFound_mae_natureCFP.pth"
-    else:
-        repo_id = "YukunZhou/RETFound_dinov2_meh"
-        filename = "RETFound_dinov2_meh.pth"
-
-    # download checkpoint
-    chkpt_path = hf_hub_download(repo_id=repo_id, filename=filename)
+    chkpt_path = hf_hub_download(
+        repo_id="YukunZhou/RETFound_mae_natureCFP",
+        filename="RETFound_mae_natureCFP.pth",
+    )
 
     # prepare paths
     data_path = args.data_path
     base_dir = os.path.dirname(data_path)
     side_str = args.side if args.side != "both" else "combined"
-    model_suffix = ""
-    if args.lora_adapter_dir:
-        model_suffix = f"lora_adapted_{os.path.basename(args.lora_adapter_dir)}"
-    elif args.merged_checkpoint:
-        model_suffix = f"merged_adapted_{os.path.basename(args.merged_checkpoint)}"
+    model_suffix = f"lora_adapted_{os.path.basename(args.lora_adapter_dir)}" if args.lora_adapter_dir else ""
     if args.token_pool_grid == 1:
-        output_file = os.path.join(base_dir, f"retinas_embeddings_{args.model}{model_suffix}_{side_str}.pkl")
+        output_file = os.path.join(base_dir, f"retinas_embeddings_mae{model_suffix}_{side_str}.pkl")
     else:
         output_file = os.path.join(
             base_dir,
-            f"retinas_embeddings_{args.model}{model_suffix}_grid{args.token_pool_grid}" + "_{}.pkl",
+            f"retinas_embeddings_mae{model_suffix}_grid{args.token_pool_grid}" + "_{}.pkl",
         )
 
     # dataloader
@@ -257,7 +212,7 @@ def main():
 
     # model
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
-    model, arch = prepare_model(args.model, chkpt_path, device, args)
+    model = prepare_model(chkpt_path, device, args)
 
     # we'll accumulate embeddings here
     embeddings = {} if args.token_pool_grid == 1 else None
@@ -283,11 +238,7 @@ def main():
         for batch in tqdm(loader, desc="Embedding batches"):
             iids, imgs = batch["image_id"], batch["image"].to(device, memory_format=torch.channels_last)
             if args.token_pool_grid == 1:
-                feats = model.forward_features(imgs)
-                if arch == 'dinov2_large':
-                    feats = feats[:, 1:, :].mean(1, keepdim=True)
-                    feats = nn.LayerNorm(feats.shape[-1], eps=1e-6).to(device)(feats)
-                feats = feats.squeeze(1).cpu()  # shape (B, D)
+                feats = model.forward_features(imgs).squeeze(1).cpu()  # shape (B, D)
             else:
                 feats = encode_retina_tokens(
                     model,

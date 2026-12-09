@@ -19,13 +19,11 @@ Paper setup (64 latent dims on covariate-residualized phenotypes, all features t
       --val_file <data_dir>/val_pheno_residualized.csv \
       --columns_info_file <data_dir>/residualized_columns_info.json \
       --save_dir <results_dir> \
-      --residualized \
-      --latent_dim 64 \
-      --config_name category_ac_64latent_v4
+      --residualized
 
 ``--columns_info_file`` is a JSON with ``continuous_features``, ``binary_features`` and the feature list
 (``all_residualized_features`` under ``--residualized``, else ``all_features``); it fixes the feature set
-and order. The paper run passed it. Without it, features are inferred from the training data (constant
+and order. Without it, features are inferred from the training data (constant
 columns dropped, columns with 2 unique values treated as binary), which yields a different feature set.
 
 Optional W&B logging: add ``--use_wandb --wandb_project <project>`` (requires ``pip install wandb``).
@@ -33,7 +31,6 @@ Optional W&B logging: add ``--use_wandb --wandb_project <project>`` (requires ``
 To resume training from a previous run directory:
 
     uv run python -m pm1.modalities.pheno.fit_categories <same args as above> \
-      --config_name category_ac_64latent_v4_resume \
       --resume_from_checkpoint_dir <results_dir>/<run_name>
 """
 
@@ -147,7 +144,7 @@ def parse_args():
     parser.add_argument("--lr", type=float, default=0.04774962047798418)
     parser.add_argument("--momentum", type=float, default=0.8)
     parser.add_argument("--copymask_amount", type=float, default=0.3)
-    parser.add_argument("--early_stopping_patience", type=int, default=500)
+    parser.add_argument("--early_stopping_patience", type=int, default=50)
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
 

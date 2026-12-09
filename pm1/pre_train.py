@@ -1,10 +1,11 @@
 """Pre-train PM1's fusion transformer on precomputed genotype, phenotype and image embeddings.
 
-Objective: masked reconstruction of each modality through its decoder, plus a CLS
-contrastive (InfoNCE) alignment loss across modality subsets. Hyperparameters come
-from `pm1/config.yml` (`pm1:` and `training:`); data paths from `.env`. Writes the
-resolved config to `${OUT_PATH}/exp_<exp_id>/config.yaml` and the best checkpoint
-to `${OUT_PATH}/exp_<exp_id>/checkpoints/best_model_pretraining.pt`.
+Objective: masked reconstruction of each modality through its decoder, plus a
+missingness-invariant CLS contrastive (SigLIP) loss across all modality-subset
+views (paper Eq. 2). Hyperparameters come from `pm1/config.yml` (`pm1:` and
+`training:`); data paths from `.env`. Writes the resolved config to
+`${OUT_PATH}/exp_<exp_id>/config.yaml` and the best checkpoint to
+`${OUT_PATH}/exp_<exp_id>/checkpoints/best_model_pretraining.pt`.
 
 Example (single node, 4 GPUs):
     OMP_NUM_THREADS=8 uv run torchrun --nproc_per_node=4 --master_port=29500 \
@@ -21,7 +22,6 @@ from typing import Optional
 import torch as t
 import torch.distributed as dist
 import torch.multiprocessing as mp
-import torch_optimizer as torchoptim
 import yaml
 from dotenv import load_dotenv
 from fire import Fire
@@ -32,7 +32,6 @@ from tqdm import tqdm
 import wandb
 
 from . import utils
-from .fusion_model import utils as model_utils
 from .fusion_model.data.fusion_collator import FusionCollator
 from .fusion_model.data.fusion_dataset import FusionStore, ModalityConfig
 from .fusion_model.losses import CLSAlignLoss
@@ -43,11 +42,9 @@ from .fusion_model.model import (
     ImgDecoderConfig,
     PhenoDecoderConfig,
     PM1Config,
-) 
+)
 from .modalities.geno.model.pway_ae import PwayAEConfig
 
-
-#mp.set_start_method("spawn", force=True)
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger(__name__)
@@ -64,12 +61,6 @@ def init_decoders(model, is_main_process):
             log.info(f"[i] No pretrained geno decoder (env {geno_ckpt_dir} not set).")
     else:
         geno_ckpt_dir = Path(geno_ckpt_dir)
-
-        """geno_ckpt_cfg_path = geno_ckpt_dir / "config.yml"
-        with open(geno_ckpt_cfg_path, "r") as f:
-            geno_ckpt_cfg = yaml.safe_load(f)
-        geno_cfg = model.cfg.geno_cfg.model_cfg"""
-
         geno_ckpt_path = geno_ckpt_dir / "best_ckpt.pt"
         ckpt = t.load(geno_ckpt_path, map_location="cpu")
         if isinstance(ckpt, dict):
@@ -97,13 +88,9 @@ def init_decoders(model, is_main_process):
             log.info(f"[i] No pretrained pheno decoder (env {pheno_ckpt_dir} not set).")
     else:
         pheno_ckpt_dir = Path(pheno_ckpt_dir)
-
-        """pheno_ckpt_cfg_path = pheno_ckpt_dir / "config.yml"
-        with open(pheno_ckpt_cfg_path, "r") as f:
-            pheno_ckpt_cfg = yaml.safe_load(f)
-        pheno_cfg = model.cfg.pheno_cfg.model_cfg"""
-
-        pheno_ckpt_path = pheno_ckpt_dir / "best_model.pt"
+        pheno_ckpt_path = pheno_ckpt_dir / "best_model.pth"
+        if not pheno_ckpt_path.exists():
+            pheno_ckpt_path = pheno_ckpt_dir / "best_model.pt"
         pheno_sd = t.load(pheno_ckpt_path, map_location="cpu")
         pheno_sd = pheno_sd["state_dict"]  if isinstance(pheno_sd, dict) and "state_dict" in pheno_sd else pheno_sd
         pheno_sd = utils.strip_module_prefix(pheno_sd)
@@ -122,12 +109,6 @@ def init_decoders(model, is_main_process):
             log.info(f"[i] No pretrained img decoder (env {img_ckpt_dir} not set).")
     else:
         img_ckpt_dir = Path(img_ckpt_dir)
-
-        """img_ckpt_cfg_path = img_ckpt_dir / "config.yml"
-        with open(img_ckpt_cfg_path, "r") as f:
-            img_ckpt_cfg = yaml.safe_load(f)
-        img_cfg = model.cfg.img_cfg.model_cfg"""
-
         img_ckpt_path = img_ckpt_dir / "best_ckpt.pt"
         img_sd = t.load(img_ckpt_path, map_location="cpu")
         img_sd = img_sd["state_dict"]  if isinstance(img_sd, dict) and "state_dict" in img_sd else img_sd
@@ -164,49 +145,6 @@ def get_cl_weight(cl_cfg, epoch: int) -> float:
     progress = min(1.0, (epoch - warmup) / float(ramp))
     return cl_lambda * progress
 
-def set_lrs(
-    model: t.nn.Module,
-    optimizer: t.optim.Optimizer,
-    train_cfg,
-    epoch: int,
-    *,
-    is_main_process: bool
-):
-    opt_cfg = train_cfg["optimizer"]
-    scheduler_cfg = train_cfg["scheduler"]
-    warmup = int(scheduler_cfg.get("decoder_warmup"))
-    if warmup <= 0:
-        return
-
-    base_model = utils.unwrap_model(model)
-
-    freezing = epoch < warmup
-
-    for dec_name in ["geno", "pheno", "img"]:
-        dec = base_model.decoders[dec_name]
-        utils.set_requires_grad(dec, not freezing)
-        if freezing:
-            dec.eval()
-        else:
-            dec.train()
-
-    if freezing:
-        utils.set_group_lr(optimizer, "geno_decoder", 0.0)
-        utils.set_group_lr(optimizer, "pheno_decoder", 0.0)
-        utils.set_group_lr(optimizer, "img_decoder", 0.0)
-    else:
-        current_lr_factor = optimizer.param_groups[0]["lr"] / optimizer.param_groups[0]["initial_lr"]
-        # restore original LRs exactly once when warmup ends
-        utils.set_group_lr(optimizer, "geno_decoder", opt_cfg["lr_geno_decoder"] * current_lr_factor)
-        utils.set_group_lr(optimizer, "pheno_decoder", opt_cfg["lr_pheno_decoder"] * current_lr_factor)
-        utils.set_group_lr(optimizer, "img_decoder", opt_cfg["lr_img_decoder"] * current_lr_factor)
-
-    if is_main_process and (epoch == 0 or epoch == warmup):
-        log.info(
-            f"[decoder_warmup] epoch={epoch} freezing={freezing} "
-            f"(warmup={warmup})"
-        )
-
 def unwrap_ddp(module: t.nn.Module) -> t.nn.Module:
     return module.module if isinstance(module, t.nn.parallel.DistributedDataParallel) else module
 
@@ -220,110 +158,75 @@ def append_indexed_rows(x: t.Tensor | None, idx: t.Tensor) -> t.Tensor | None:
 def sample_cl_view_loss_masks(
     data_mask: dict[str, t.Tensor],
     mod_cfgs,
-    img_mask_cfg: dict,
 ) -> dict[str, t.Tensor]:
     geno_cfg, pheno_cfg, img_cfg = mod_cfgs
     return {
         "geno": utils.sample_loss_mask(geno_cfg, data_mask["geno"]),
         "pheno": utils.sample_loss_mask(pheno_cfg, data_mask["pheno"]),
-        "img": utils.sample_img_pretrain_loss_mask(
-            img_cfg,
-            data_mask["img"],
-            strategy=img_mask_cfg.get("strategy", "token"),
-            mix_prob=float(img_mask_cfg.get("mix_prob", 0.5)),
-            block_mask_ratio=float(img_mask_cfg.get("block_mask_ratio", 0.5)),
-        )[0],
+        "img": utils.sample_loss_mask(img_cfg, data_mask["img"]),
     }
 
 
-def simulate_modality_dropout(
+def build_cl_subset_views(
     data_mask: dict[str, t.Tensor],
-    idx: t.Tensor,
-    dropout_prob: float,
-    device: t.device,
-) -> dict[str, t.Tensor]:
+    *,
+    min_modalities: int = 2,
+    n_resample_two: int = 2,
+    n_resample_three: int = 6,
+) -> tuple[t.Tensor, dict[str, t.Tensor]]:
     """
-    For each CL view sample (indexed by idx), with probability dropout_prob,
-    randomly drops one present modality by setting its data mask to fully missing.
-    Samples with only one present modality are never modified.
-    Returns the augmented data mask for the selected indices (not the full batch).
+    Build all non-empty proper modality-subset views for samples with >= min_modalities.
+
+    The full-modality view M_i is already present in the base batch, so only non-empty
+    proper subsets S ⊂ M_i are appended here. Works for any observed modality combination
+    M_i ⊆ {geno, pheno, img}. Returns (extra_sample_indices, extra_data_mask).
     """
-    mods = list(data_mask.keys())
-    sub = {mod: data_mask[mod].index_select(0, idx).clone() for mod in mods}
+    mods = ("geno", "pheno", "img")
+    device = data_mask[mods[0]].device
+    present = {mod: (~data_mask[mod]).any(dim=1) for mod in mods}
 
-    B = idx.numel()
-    if B == 0 or dropout_prob <= 0.0:
-        return sub
+    extra_idx_parts: list[t.Tensor] = []
+    mask_parts: dict[str, list[t.Tensor]] = {mod: [] for mod in mods}
 
-    # (B, n_mods) — True where modality is present
-    present = t.stack([(~sub[mod]).any(dim=1) for mod in mods], dim=1)
-    n_present = present.sum(dim=1)  # (B,)
+    for k in range(max(2, int(min_modalities)), len(mods) + 1):
+        max_subsets = n_resample_two if k == 2 else n_resample_three
+        for mod_combo in itertools.combinations(mods, k):
+            combo_set = set(mod_combo)
+            in_combo = t.ones_like(present[mods[0]])
+            for mod in mods:
+                in_combo = in_combo & (present[mod] if mod in combo_set else ~present[mod])
+            idx = in_combo.nonzero(as_tuple=False).flatten()
+            if idx.numel() == 0:
+                continue
 
-    # Weighted random selection among present mods; argmax picks one uniformly
-    weights = present.float() * t.rand(B, len(mods), device=device)
-    drop_mod_idx = weights.argmax(dim=1)  # (B,)
+            proper_subsets = [
+                sub
+                for r in range(k - 1, 0, -1)
+                for sub in itertools.combinations(mod_combo, r)
+            ]
+            if max_subsets > len(proper_subsets):
+                raise ValueError(
+                    f"max_subsets={max_subsets} exceeds {len(proper_subsets)} deterministic {k}-mod subsets"
+                )
+            for keep_mods in proper_subsets[:max_subsets]:
+                keep = set(keep_mods)
+                extra_idx_parts.append(idx)
+                for mod in mods:
+                    view_mask = data_mask[mod].index_select(0, idx).clone()
+                    if mod not in keep:
+                        view_mask[:] = True
+                    mask_parts[mod].append(view_mask)
 
-    do_drop = (n_present >= 2) & (t.rand(B, device=device) < dropout_prob)
-
-    for m_idx, mod in enumerate(mods):
-        drop_here = do_drop & (drop_mod_idx == m_idx)
-        if drop_here.any():
-            sub[mod][drop_here] = True  # mark all tokens of this mod as missing
-
-    return sub
-
-
-def deterministic_cl_subset_masks(
-    data_mask: dict[str, t.Tensor],
-    cl_idx_two: t.Tensor,
-    cl_idx_three: t.Tensor,
-    n_resample_two: int,
-    n_resample_three: int,
-) -> dict[str, t.Tensor]:
-    """
-    Build deterministic CL views from all non-empty proper modality subsets.
-
-    Extra CL rows are laid out as:
-      [2-mod subset views..., 3-mod subset views...]
-
-    The full-modality view is already present in the base batch, so only proper
-    subsets are appended here. For the current UKB setup, 2-mod samples are
-    geno+pheno and 3-mod samples are geno+pheno+img.
-    """
-    two_mod_subsets = [("geno",), ("pheno",)]
-    three_mod_subsets = [
-        ("geno", "pheno"),
-        ("geno", "img"),
-        ("pheno", "img"),
-        ("geno",),
-        ("pheno",),
-        ("img",),
-    ]
-    if n_resample_two > len(two_mod_subsets):
-        raise ValueError(f"n_resample_two={n_resample_two} exceeds {len(two_mod_subsets)} deterministic 2-mod subsets")
-    if n_resample_three > len(three_mod_subsets):
-        raise ValueError(f"n_resample_three={n_resample_three} exceeds {len(three_mod_subsets)} deterministic 3-mod subsets")
-
-    mods = list(data_mask.keys())
-    parts: dict[str, list[t.Tensor]] = {mod: [] for mod in mods}
-
-    def append_subset_view(idx: t.Tensor, keep_mods: tuple[str, ...]) -> None:
-        keep = set(keep_mods)
-        for mod in mods:
-            view_mask = data_mask[mod].index_select(0, idx).clone()
-            if mod not in keep:
-                view_mask[:] = True
-            parts[mod].append(view_mask)
-
-    for keep_mods in two_mod_subsets[:n_resample_two]:
-        append_subset_view(cl_idx_two, keep_mods)
-    for keep_mods in three_mod_subsets[:n_resample_three]:
-        append_subset_view(cl_idx_three, keep_mods)
-
-    return {
-        mod: t.cat(mod_parts, dim=0) if mod_parts else data_mask[mod].new_empty((0, data_mask[mod].shape[1]))
-        for mod, mod_parts in parts.items()
-    }
+    if extra_idx_parts:
+        extra_idx = t.cat(extra_idx_parts, dim=0)
+        extra_data_mask = {mod: t.cat(parts, dim=0) for mod, parts in mask_parts.items()}
+    else:
+        extra_idx = t.empty((0,), dtype=t.long, device=device)
+        extra_data_mask = {
+            mod: data_mask[mod].new_empty((0, data_mask[mod].shape[1]))
+            for mod in mods
+        }
+    return extra_idx, extra_data_mask
 
 
 def apply_cl_sequence_dropout(
@@ -331,11 +234,11 @@ def apply_cl_sequence_dropout(
     drop_prob: float,
 ) -> dict[str, t.Tensor]:
     """
-    Randomly hide individual observed sequence tokens in CL views.
+    Randomly hide individual observed sequence tokens across CL sample representations.
 
-    This augments only tokens that are currently visible in a view. It preserves
-    at least one visible token per already-visible modality/sample so subset
-    views do not accidentally become empty.
+    Augments only tokens that are currently visible in a view. Preserves at least one
+    visible token per already-visible modality/sample so views do not accidentally
+    become empty.
     """
     if drop_prob <= 0.0:
         return data_mask
@@ -353,7 +256,7 @@ def apply_cl_sequence_dropout(
         needs_keep = visible.any(dim=1) & ~visible_after.any(dim=1)
         if needs_keep.any():
             # Pick one originally visible position to keep for each affected row.
-            weights = visible.float() * t.rand(mask.shape, device=mask.device)
+            weights = visible.float() * (t.rand(mask.shape, device=mask.device) + 1e-6)
             keep_idx = weights.argmax(dim=1)
             rows = needs_keep.nonzero(as_tuple=False).flatten()
             drop[rows, keep_idx.index_select(0, rows)] = False
@@ -370,15 +273,6 @@ def cl_modality_counts(missing_mask: dict[str, t.Tensor]) -> t.Tensor:
         (~missing_mask["img"]).any(dim=1),
     ]
     return t.stack(present, dim=0).sum(dim=0)
-
-
-def cl_eligible_indices(
-    missing_mask: dict[str, t.Tensor],
-    *,
-    min_modalities: int = 2,
-) -> t.Tensor:
-    n_present = cl_modality_counts(missing_mask)
-    return (n_present >= min_modalities).nonzero(as_tuple=False).flatten()
 
 
 def run_epoch(
@@ -419,22 +313,13 @@ def run_epoch(
 
     geno_cfg, pheno_cfg, img_cfg = mod_cfgs
 
-    approx_rocauc = bool(train_cfg.get("approx_rocauc", False))
-    counts = utils.init_counts(
-        mods=["geno", "pheno", "img"],
-        device=device,
-        approx_rocauc=approx_rocauc,
-    )
+    counts = utils.init_counts(mods=["geno", "pheno", "img"], device=device)
 
     # get cl weight
     w_cl = get_cl_weight(train_cfg["cl"], e)
     n_resample_two = int(train_cfg["cl"].get("n_resample_two", 2))
     n_resample_three = int(train_cfg["cl"].get("n_resample_three", 6))
     sequence_drop_prob = float(train_cfg["cl"].get("sequence_drop_prob", 0.0))
-
-    # Ablation: reconstruct on every present position instead of a sampled subset.
-    # Absent from older configs -> defaults to False (i.e. current stochastic-mask behaviour).
-    always_mask_recon = bool(train_cfg.get("always_mask_recon", False))
 
     prefix = "train" if is_train else "val"
     it = tqdm(loader, desc=f"{prefix.capitalize()} epoch {e}") if utils.get_rank() == 0 else loader
@@ -452,92 +337,73 @@ def run_epoch(
             geno_raw = geno["raw"].to(device, non_blocking=True)
             geno_emb = geno["emb"].to(device, non_blocking=True)
             geno_missing_mask = geno["missing_mask"].to(device, non_blocking=True)
-            geno_loss_mask = utils.sample_loss_mask(geno_cfg, geno_missing_mask, always_mask=always_mask_recon)
             geno_raw_mask = geno["raw_mask"].to(device, non_blocking=True)
 
             pheno = batch["pheno"]
             pheno_raw = pheno["raw"].to(device, non_blocking=True)
             pheno_emb = pheno["emb"].to(device, non_blocking=True)
             pheno_missing_mask = pheno["missing_mask"].to(device, non_blocking=True)
-            pheno_loss_mask = utils.sample_loss_mask(pheno_cfg, pheno_missing_mask, always_mask=always_mask_recon)
             pheno_isna_mask = pheno["isna_mask"].to(device, non_blocking=True)
+            if "resid" not in pheno or "covar" not in pheno:
+                raise RuntimeError(
+                    "Phenotype batch missing 'resid' or 'covar' fields required for residualized pre-training"
+                )
+            pheno_resid = pheno["resid"].to(device, non_blocking=True)
+            pheno_covar = pheno["covar"].to(device, non_blocking=True)
 
             img = batch["img"]
             img_raw = img["raw"].to(device, non_blocking=True)
             img_emb = img["emb"].to(device, non_blocking=True)
             img_missing_mask = img["missing_mask"].to(device, non_blocking=True)
-            img_mask_cfg = train_cfg.get("img_masking", {})
-            # Mixed image pretraining alternates whole-eye masking with within-eye block masking.
-            img_loss_mask, _ = utils.sample_img_pretrain_loss_mask(
-                img_cfg,
-                img_missing_mask,
-                strategy=img_mask_cfg.get("strategy", "token"),
-                mix_prob=float(img_mask_cfg.get("mix_prob", 0.5)),
-                block_mask_ratio=float(img_mask_cfg.get("block_mask_ratio", 0.5)),
-                always_mask=always_mask_recon,
-            )
             img_raw_missing_mask = img.get("raw_missing_mask")
             if img_raw_missing_mask is not None:
                 img_raw_missing_mask = img_raw_missing_mask.to(device, non_blocking=True)
 
-            # upsample samples with multiple modalities for cl loss
+            # Augment training batch with all non-empty proper modality-subset views (paper Eq. 2)
             base_batch_size = geno_emb.shape[0]
             input_z = {"geno": geno_emb, "pheno": pheno_emb, "img": img_emb}
-            input_loss_mask = {"geno": geno_loss_mask, "pheno": pheno_loss_mask, "img": img_loss_mask}
             input_data_mask = {"geno": geno_missing_mask, "pheno": pheno_missing_mask, "img": img_missing_mask}
 
-            cl_idx = t.empty((0,), dtype=t.long, device=device)
-            cl_idx_two = cl_idx
-            cl_idx_three = cl_idx
-            cl_extra_idx = cl_idx
+            cl_sample_ids = t.empty((0,), dtype=t.long, device=device)
+            cl_valid_mask = t.zeros((base_batch_size,), dtype=t.bool, device=device)
             if is_train and w_cl > 0:
-                cl_idx = cl_eligible_indices(
+                base_has_any = cl_modality_counts(input_data_mask) >= 1
+                cl_extra_idx, cl_view_data_mask = build_cl_subset_views(
                     input_data_mask,
                     min_modalities=int(train_cfg["cl"].get("min_modalities", 2)),
+                    n_resample_two=n_resample_two,
+                    n_resample_three=n_resample_three,
+                )
+                input_z = {mod: append_indexed_rows(z, cl_extra_idx) for mod, z in input_z.items()}
+                input_data_mask = {
+                    mod: t.cat([dm, cl_view_data_mask[mod]], dim=0)
+                    for mod, dm in input_data_mask.items()
+                }
+                # Apply per-token sequence dropout independently to ALL views (including base
+                # full-modality views) before sampling MLM loss masks.
+                input_data_mask = apply_cl_sequence_dropout(
+                    input_data_mask,
+                    drop_prob=sequence_drop_prob,
+                )
+                geno_raw = append_indexed_rows(geno_raw, cl_extra_idx)
+                geno_raw_mask = append_indexed_rows(geno_raw_mask, cl_extra_idx)
+                pheno_raw = append_indexed_rows(pheno_raw, cl_extra_idx)
+                pheno_resid = append_indexed_rows(pheno_resid, cl_extra_idx)
+                pheno_covar = append_indexed_rows(pheno_covar, cl_extra_idx)
+                pheno_isna_mask = append_indexed_rows(pheno_isna_mask, cl_extra_idx)
+                img_raw = append_indexed_rows(img_raw, cl_extra_idx)
+                img_raw_missing_mask = append_indexed_rows(img_raw_missing_mask, cl_extra_idx)
+
+                base_sample_ids = t.arange(base_batch_size, dtype=t.long, device=device)
+                cl_sample_ids = t.cat([base_sample_ids, cl_extra_idx], dim=0)
+                cl_valid_mask = t.cat(
+                    [base_has_any, t.ones(cl_extra_idx.numel(), dtype=t.bool, device=device)],
+                    dim=0,
                 )
 
-                if cl_idx.numel() > 1:
-                    n_present = cl_modality_counts(input_data_mask).index_select(0, cl_idx)
-                    cl_idx_two = cl_idx[n_present == 2]
-                    cl_idx_three = cl_idx[n_present >= 3]
-                    _extra_parts = [cl_idx_two] * n_resample_two + [cl_idx_three] * n_resample_three
-                    cl_extra_idx = t.cat(_extra_parts, dim=0) if _extra_parts else t.empty((0,), dtype=t.long, device=device)
-                    cl_view_data_mask = deterministic_cl_subset_masks(
-                        input_data_mask,
-                        cl_idx_two,
-                        cl_idx_three,
-                        n_resample_two,
-                        n_resample_three,
-                    )
-                    cl_view_data_mask = apply_cl_sequence_dropout(
-                        cl_view_data_mask,
-                        drop_prob=sequence_drop_prob,
-                    )
-                    cl_view_loss_mask = sample_cl_view_loss_masks(
-                        cl_view_data_mask,
-                        mod_cfgs,
-                        img_mask_cfg,
-                    )
-                    input_z = {mod: append_indexed_rows(z, cl_extra_idx) for mod, z in input_z.items()}
-                    input_data_mask = {
-                        mod: t.cat([dm, cl_view_data_mask[mod]], dim=0)
-                        for mod, dm in input_data_mask.items()
-                    }
-                    input_loss_mask = {
-                        mod: t.cat([lm, cl_view_loss_mask[mod]], dim=0)
-                        for mod, lm in input_loss_mask.items()
-                    }
-                    geno_raw = append_indexed_rows(geno_raw, cl_extra_idx)
-                    geno_raw_mask = append_indexed_rows(geno_raw_mask, cl_extra_idx)
-                    pheno_raw = append_indexed_rows(pheno_raw, cl_extra_idx)
-                    pheno_isna_mask = append_indexed_rows(pheno_isna_mask, cl_extra_idx)
-                    img_raw = append_indexed_rows(img_raw, cl_extra_idx)
-                    img_raw_missing_mask = append_indexed_rows(img_raw_missing_mask, cl_extra_idx)
-                else:
-                    cl_idx = cl_idx[:0]
-                    cl_idx_two = cl_idx
-                    cl_idx_three = cl_idx
-                    cl_extra_idx = cl_idx
+            # Sample independent token-level MLM loss masks for every view after sequence dropout
+            # so tokens dropped as [MISSING] are never simultaneously loss-masked.
+            input_loss_mask = sample_cl_view_loss_masks(input_data_mask, mod_cfgs)
 
             img_metric_loss_mask = utils.reduce_seq_mask_to_raw_seq(
                 input_loss_mask["img"],
@@ -565,50 +431,9 @@ def run_epoch(
                 )
                 geno_hat, pheno_hat, img_hat = x_hat["geno"], x_hat["pheno"], x_hat["img"]
 
-                # ── Pool-token sigLIP (commented out; replaced by CLS view alignment) ──
-                # if cl is not None and w_cl > 0:
-                #     cl_loss = cl(z_pool=z_pool, pool_mask={...})
-                # else:
-                #     cl_loss = t.tensor(0.0, device=device)
                 cls_loss = t.tensor(0.0, device=device)
-                if w_cl > 0 and z_cls_hat is not None:
-                    cl_losses = []
-                    n_two = cl_idx_two.numel()
-                    n_three = cl_idx_three.numel()
-                    D = z_cls_hat.shape[-1]
-
-                    # Build view tensors — empty when no eligible samples on this rank.
-                    # This ensures all ranks always make the same number of cls_align calls,
-                    # which is required because _forward_distributed calls dist.all_gather.
-                    if cl_idx.numel() > 1 and n_two > 0:
-                        views_two = [z_cls_hat.index_select(0, cl_idx_two)]
-                        for i in range(n_resample_two):
-                            views_two.append(z_cls_hat[base_batch_size + i * n_two : base_batch_size + (i + 1) * n_two])
-                    else:
-                        views_two = [z_cls_hat.new_empty(0, D) for _ in range(n_resample_two + 1)]
-
-                    _off3 = base_batch_size + n_resample_two * n_two
-                    if cl_idx.numel() > 1 and n_three > 0:
-                        views_three = [z_cls_hat.index_select(0, cl_idx_three)]
-                        for i in range(n_resample_three):
-                            views_three.append(z_cls_hat[_off3 + i * n_three : _off3 + (i + 1) * n_three])
-                    else:
-                        views_three = [z_cls_hat.new_empty(0, D) for _ in range(n_resample_three + 1)]
-
-                    # Fixed C(n_views_two, 2) + C(n_views_three, 2) calls — same count on all ranks
-                    for i, j in itertools.combinations(range(n_resample_two + 1), 2):
-                        cl_losses.append(cls_align(views_two[i], views_two[j]))
-                    for i, j in itertools.combinations(range(n_resample_three + 1), 2):
-                        cl_losses.append(cls_align(views_three[i], views_three[j]))
-
-                    if cl_losses:
-                        cls_loss = t.stack(cl_losses).mean()
-
-                # ── Pool-token sigLIP (commented out; replaced by CLS view alignment) ──
-                # if cl is not None and w_cl > 0:
-                #     cl_loss = cl(z_pool=z_pool, pool_mask={...})
-                # else:
-                #     cl_loss = t.tensor(0.0, device=device)
+                if is_train and w_cl > 0 and z_cls_hat is not None and cls_align is not None:
+                    cls_loss = cls_align(z_cls_hat[cl_valid_mask], cl_sample_ids[cl_valid_mask])
 
 
                 # map geno loss mask to genes
@@ -623,6 +448,8 @@ def run_epoch(
                     pheno_isna_mask=pheno_isna_mask,
                     categories=pheno_categories,
                     pos_weights=pheno_pos_weights,
+                    pheno_resid=pheno_resid,
+                    pheno_covar=pheno_covar,
                 )
                 img_masked_loss, _ = utils.compute_loss(
                     mod="img",
@@ -675,14 +502,27 @@ def run_epoch(
                     mod="geno",
                     p2g_map=ptog_map,
                 )
+                pheno_eval_logits = pheno_hat[:base_batch_size]
+                pheno_eval_labels = pheno_raw[:base_batch_size]
+                if pheno_is_binary is not None:
+                    covar_logit_base = t.logit(
+                        t.nan_to_num(pheno_covar[:base_batch_size].float(), nan=0.5).clamp(1e-7, 1.0 - 1e-7)
+                    ).to(dtype=pheno_eval_logits.dtype)
+                    pheno_eval_logits = t.where(
+                        pheno_is_binary, pheno_eval_logits + covar_logit_base, pheno_eval_logits
+                    )
+                    pheno_eval_labels = t.where(
+                        pheno_is_binary,
+                        pheno_raw[:base_batch_size],
+                        t.nan_to_num(pheno_resid[:base_batch_size], nan=0.0),
+                    )
                 counts = utils.update_counts(
                     counts,
-                    pheno_hat[:base_batch_size],
-                    pheno_raw[:base_batch_size],
+                    pheno_eval_logits,
+                    pheno_eval_labels,
                     pheno_metric_mask,
                     is_bin=pheno_is_binary,
                     mod="pheno",
-                    approx_rocauc=approx_rocauc,
                 )
                 counts = utils.update_counts(
                     counts,
@@ -700,7 +540,7 @@ def run_epoch(
                     f"{prefix}/cls_align_loss_batch": float(cls_loss.detach().cpu()),
                     f"{prefix}/total_loss_batch": float(loss.detach().cpu()),
                     f"{prefix}/cl_weight": float(w_cl),
-                    f"{prefix}/cl_pairs_batch": int(cl_idx.numel()),
+                    f"{prefix}/cl_views_batch": int(cl_valid_mask.sum().item()),
                 }
                 log_dict.update({f"{prefix}/{k}_batch": float(v) for k, v in pheno_loss_stats.items()})
                 if is_train:
@@ -731,7 +571,6 @@ def run_epoch(
         mods=["geno", "pheno", "img"],
         prefix=prefix,
         geno_cw=geno_cw,
-        approx_rocauc=approx_rocauc,
     )
 
     if utils.get_rank() == 0 and wandb.run is not None:
@@ -973,9 +812,7 @@ def main(
             num_layers=pm1_hyperparams["fusion_cfg"]["num_layers"],
             d_mlp_mult=pm1_hyperparams["fusion_cfg"]["d_mlp_mult"],
             act=pm1_hyperparams["fusion_cfg"]["act"],
-            input_noise_std=pm1_hyperparams["fusion_cfg"]["input_noise_std"],
             input_dropout_p=pm1_hyperparams["fusion_cfg"]["input_dropout_p"],
-            corruption_probs=pm1_hyperparams["fusion_cfg"]["corruption_probs"],
             use_cls=pm1_hyperparams["fusion_cfg"]["use_cls"],
             use_mod_embed=pm1_hyperparams["fusion_cfg"].get("use_mod_embed", True),
         ),
@@ -993,18 +830,16 @@ def main(
                 n_g2p_layers=pm1_hyperparams["geno_decoder"]["n_g2p_layers"],
                 n_p2g_layers=pm1_hyperparams["geno_decoder"]["n_p2g_layers"],
                 n_snp_layers=pm1_hyperparams["geno_decoder"]["n_snp_layers"],
-                pos_emb_type=pm1_hyperparams["geno_decoder"].get("pos_emb_type", "fourier"),
-                loss_type=train_cfg.get("geno_loss_type", "ordinal"),
             ),
             ptog_map_path=os.environ["GENO_DATA_PATH"],
-        ), 
+        ),
         pheno_cfg=PhenoDecoderConfig(
             latent_dim=pheno_cfg.d_emb,
             categories=pheno_categories,
             n_depth=pm1_hyperparams["pheno_decoder"]["n_depth"],
             n_multiples=pm1_hyperparams["pheno_decoder"]["n_multiples"],
             total_phenos=cfg["pheno"]["d_mod"][0],
-            verbose=False
+            verbose=False,
         ),
         img_cfg=ImgDecoderConfig(
             d_model=img_cfg.d_emb,
@@ -1015,18 +850,14 @@ def main(
             n_heads=pm1_hyperparams["img_decoder"]["n_heads"],
             mlp_ratio=pm1_hyperparams["img_decoder"]["mlp_ratio"],
             dropout=pm1_hyperparams["img_decoder"]["dropout"],
-            refine=pm1_hyperparams["img_decoder"]["refine"],
-            refine_ch=pm1_hyperparams["img_decoder"]["refine_ch"],
-            refine_blocks=pm1_hyperparams["img_decoder"]["refine_blocks"],
             seq_img=img_cfg.raw_seq_len,
             token_to_img_idx=img_cfg.seq_to_raw_seq_idx,
         ),
-        emb_standard_stats=train_standard_stats
+        emb_standard_stats=train_standard_stats,
     )
     model = PM1(cfg=pm1_cfg)
     model.to(device)
-    #model.apply(model_utils.weight_init)
-    model = t.compile(model, mode="reduce-overhead") #options={"triton.cudagraphs": False}
+    model = t.compile(model, mode="reduce-overhead")
 
     # load ckpt weights if training from checkpoint
     if train_cfg["preinit_decoder"]:
@@ -1047,14 +878,6 @@ def main(
         if isinstance(state, dict) and "state_dict" in state and isinstance(state["state_dict"], dict):
             state = state["state_dict"]
         state = utils.strip_module_prefix(state)
-        state = model_utils.adapt_fusion_pos_embed_for_img_seq(
-            state,
-            geno_seq_len=geno_cfg.seq_len,
-            pheno_seq_len=pheno_cfg.seq_len,
-            new_img_seq_len=img_cfg.seq_len,
-            use_cls=pm1_hyperparams["fusion_cfg"]["use_cls"],
-            new_img_seq_ids=img_cfg.seq_ids,
-        )
 
         missing, unexpected = model.load_state_dict(state, strict=False)
 
@@ -1080,26 +903,6 @@ def main(
         log.info("[✓] Model ready.")
 
     # ==================== Specification of loss f ===================#
-    #if train_cfg["cl"]["use_cl"]:
-    #    cl_cfg = train_cfg["cl"]
-    #    cl = sigLIP(
-    #        tau=cl_cfg["tau"],
-    #        init_bias=cl_cfg["init_bias"],
-    #        mod_ids=["geno", "pheno", "img"]
-    #    ).to(device)
-    #    if utils.is_dist():
-    #        cl = t.nn.parallel.DistributedDataParallel(
-    #            cl,
-    #            device_ids=[device.index],
-    #            output_device=device.index,
-    #            find_unused_parameters=False,
-    #        )
-    #    if is_main_process:
-    #        log.info(f"[✓] Contrastive loss ON (λ={cl_cfg['lambda']})")
-    #else:
-    #    cl = None
-    #    if is_main_process:
-    #        log.info("[i] Contrastive loss OFF")
     if is_main_process:
         if train_cfg["cl"].get("use_cl", False):
             log.info(f"[✓] CLS contrastive loss ON (λ={train_cfg['cl']['lambda']})")
@@ -1112,10 +915,9 @@ def main(
             tau=float(train_cfg["cl"].get("tau", 0.1)),
             init_bias=float(train_cfg["cl"].get("init_bias", -10.0)),
         ).to(device)
-        # Do NOT wrap cls_align in DDP: its parameters are used in multiple forward
-        # calls per step (one per view pair), which DDP does not allow. Instead,
-        # _forward_distributed handles CLS token gathering via dist.all_gather, and
-        # we manually all_reduce logit_temp/bias gradients after backward.
+        # Keep cls_align unwrapped: _forward_distributed gathers CLS tokens across
+        # ranks via differentiable all_gather, and we manually all_reduce(AVG)
+        # logit_temp/bias gradients after backward so they match the global Eq. 2 loss.
 
     # ======================== INIT OPTIMIZER ======================== #
     opt_cfg = train_cfg["optimizer"]
@@ -1133,107 +935,42 @@ def main(
             "lr": opt_cfg["lr_main"],
             "initial_lr": opt_cfg["lr_main"],
         })
-    if train_cfg["optimizer"] is not None:
-        if train_cfg["optimizer"]["algorithm"] == "Adam":
-            optimizer = t.optim.Adam(
-                param_list, 
-                weight_decay=train_cfg["optimizer"]["weight_decay"]
-            )
-        elif train_cfg["optimizer"]["algorithm"] == "AdamW":
-            optimizer = t.optim.AdamW(
-                param_list, 
-                weight_decay=train_cfg["optimizer"]["weight_decay"]
-            )
-        elif train_cfg["optimizer"]["algorithm"] == 'RAdam':
-            optimizer = torchoptim.RAdam(
-                param_list, 
-                betas=(0.9, 0.999),
-                eps=1e-8,
-                weight_decay=train_cfg['optimizer']['weight_decay'],
-            )
-        elif train_cfg["optimizer"]["algorithm"] == 'QHAdam':
-            optimizer = torchoptim.QHAdam(
-                param_list,
-                betas=(0.9, 0.999),
-                nus=tuple(train_cfg['optimizer']['nus']),
-                weight_decay=train_cfg['optimizer']['weight_decay'],
-                decouple_weight_decay=False,
-                eps=1e-8,
-            )
-        elif train_cfg["optimizer"]["algorithm"] == 'Lamb':
-            optimizer = torchoptim.Lamb(
-                param_list, 
-                betas=(0.9, 0.999),
-                weight_decay=train_cfg['optimizer']['weight_decay'],
-                eps=1e-8,
-            )
-        else:
-            raise ValueError(f"Unknown optimizer: {train_cfg['optimizer']['algorithm']}")
-    else:
-        raise Exception("Missing optimizer")
+    optimizer = t.optim.AdamW(param_list, weight_decay=opt_cfg["weight_decay"])
 
     if is_main_process:
         log.info("[✓] Optimizer ready.")
 
     # ======================== INIT SCHEDULER ========================#
-    if train_cfg["scheduler"] is not None:
-        if train_cfg["scheduler"]["method"] == "plateau":
-            lr_scheduler = t.optim.lr_scheduler.ReduceLROnPlateau(
-                optimizer,
-                mode="min",
-                factor=train_cfg["scheduler"]["factor"],
-                patience=train_cfg["scheduler"]["patience"],
-                threshold=train_cfg["scheduler"]["threshold"],
-                threshold_mode=train_cfg["scheduler"]["mode"],
-            )
-        elif train_cfg["scheduler"]["method"] == "step":
-            lr_scheduler = t.optim.lr_scheduler.StepLR(
-                optimizer,
-                step_size=train_cfg["scheduler"]["step_size"],
-                gamma=train_cfg["scheduler"]["gamma"],
-            )
-        elif train_cfg["scheduler"]["method"] == "multistep":
-            lr_scheduler = t.optim.lr_scheduler.MultiStepLR(
-                optimizer,
-                milestones=train_cfg["scheduler"]["milestones"],
-                gamma=train_cfg["scheduler"]["gamma"],
-            )
-        elif train_cfg["scheduler"]["method"] == "exponential":
-            lr_scheduler = t.optim.lr_scheduler.ExponentialLR(
-                optimizer, 
-                gamma=train_cfg["scheduler"]["gamma"]
-            )
-        elif train_cfg["scheduler"]["method"] == "cosine":
-            warmup_epochs = train_cfg["scheduler"].get("warmup_epochs", 0)
-            total_epochs  = train_cfg["epochs"]
-            cosine_period = total_epochs - warmup_epochs
-            assert cosine_period > 0, "cosine scheduler: warmup_epochs must be < total epochs"
+    sched_cfg = train_cfg.get("scheduler")
+    if sched_cfg is not None:
+        warmup_epochs = sched_cfg.get("warmup_epochs", 0)
+        total_epochs = train_cfg["epochs"]
+        cosine_period = total_epochs - warmup_epochs
+        assert cosine_period > 0, "cosine scheduler: warmup_epochs must be < total epochs"
 
-            if warmup_epochs > 0:
-                warmup_scheduler = t.optim.lr_scheduler.LinearLR(
-                    optimizer,
-                    start_factor=train_cfg["scheduler"].get("warmup_start_factor", 0.1),
-                    end_factor=1.0,
-                    total_iters=warmup_epochs,
-                )
-                cosine_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
-                    optimizer,
-                    T_max=cosine_period, # how many epochs to decay over
-                    eta_min=train_cfg["scheduler"].get("eta_min", 0.0),
-                )
-                lr_scheduler=t.optim.lr_scheduler.SequentialLR(
-                    optimizer,
-                    schedulers=[warmup_scheduler, cosine_scheduler],
-                    milestones=[warmup_epochs], # switch point
-                )
-            else:
-                lr_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
-                    optimizer,
-                    T_max=total_epochs,
-                    eta_min=train_cfg["scheduler"].get("eta_min", 0.0),
-                )
+        if warmup_epochs > 0:
+            warmup_scheduler = t.optim.lr_scheduler.LinearLR(
+                optimizer,
+                start_factor=sched_cfg.get("warmup_start_factor", 0.1),
+                end_factor=1.0,
+                total_iters=warmup_epochs,
+            )
+            cosine_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer,
+                T_max=cosine_period,
+                eta_min=sched_cfg.get("eta_min", 0.0),
+            )
+            lr_scheduler = t.optim.lr_scheduler.SequentialLR(
+                optimizer,
+                schedulers=[warmup_scheduler, cosine_scheduler],
+                milestones=[warmup_epochs],
+            )
         else:
-            raise Exception("Wrong definition for scheduler")
+            lr_scheduler = t.optim.lr_scheduler.CosineAnnealingLR(
+                optimizer,
+                T_max=total_epochs,
+                eta_min=sched_cfg.get("eta_min", 0.0),
+            )
     else:
         lr_scheduler = None
     
@@ -1267,13 +1004,14 @@ def main(
             name=f"Experiment #{exp_id}"
         )
         log.info("[✓] Wandb set.")
-        #wandb.watch(model.module if world > 1 else model, log="all")
 
     #======================== TRAINING ========================#
     best_val = float("inf")
-    length_fusion_schedule = train_cfg["scheduler"]["decoder_warmup"]
-    length_cl_schedule = train_cfg["cl"]["warmup_epochs"] + train_cfg["cl"]["ramp_epochs"] if train_cfg["cl"]["use_cl"] else 0
-    start_early_stopping = max(length_fusion_schedule, length_cl_schedule)
+    start_early_stopping = (
+        train_cfg["cl"]["warmup_epochs"] + train_cfg["cl"]["ramp_epochs"]
+        if train_cfg["cl"]["use_cl"]
+        else 0
+    )
     patience = train_cfg.get("early_stopping_patience", 5)
     min_delta = train_cfg.get("early_stopping_min_delta", 0.0)
     bad_epochs = 0
@@ -1283,8 +1021,6 @@ def main(
     for e in range(train_cfg["epochs"]):
         if hasattr(train_sampler, "set_epoch"):
             train_sampler.set_epoch(e)
-
-        set_lrs(model, optimizer, train_cfg, e, is_main_process=is_main_process)
 
         # train epoch
         run_epoch(
@@ -1321,10 +1057,7 @@ def main(
             )
 
             if lr_scheduler is not None:
-                if isinstance(lr_scheduler, t.optim.lr_scheduler.ReduceLROnPlateau):
-                    lr_scheduler.step(val_loss)
-                else:
-                    lr_scheduler.step()
+                lr_scheduler.step()
 
             if e >= start_early_stopping:
                 improved = (val_loss < (1 - min_delta) * best_val)
@@ -1347,10 +1080,8 @@ def main(
                     if is_main_process:
                         log.info(f"[✓] Early stopping triggered at epoch {e}.")
                     break
-        else:
-            # if no val this epoch, still step non-plateau schedulers
-            if lr_scheduler is not None and not isinstance(lr_scheduler, t.optim.lr_scheduler.ReduceLROnPlateau):
-                lr_scheduler.step()
+        elif lr_scheduler is not None:
+            lr_scheduler.step()
 
     if utils.is_dist():
         dist.barrier()

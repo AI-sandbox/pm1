@@ -1,0 +1,43 @@
+[project]
+name = "pm1"
+version = "0.1.0"
+description = "PM1: a multimodal foundation model for genomes, phenotypes, and retinal images at biobank scale."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+dependencies = [
+    "fire>=0.7.0",
+    "jaxtyping>=0.2.38",
+    "numpy>=2.2.3",
+    "pandas>=2.2.3",
+    "pillow",
+    "polars",
+    "python-dotenv>=1.0.1",
+    "pyyaml",
+    "scikit-learn>=1.6.1",
+    "torch>=2.6.0",
+    "torchvision>=0.21.0",
+    "tqdm>=4.67.1",
+    "wandb>=0.19.8",
+]
+
+[project.optional-dependencies]
+# pm1.modalities.geno.data (building the genotype store from plink2 pgen files)
+geno = [
+    "pgenlib",
+]
+
+# pm1.modalities.img (RETFound LoRA adaptation, image embeddings, raw image store)
+img = [
+    "datasets>=3.5.1",
+    "huggingface-hub>=0.30.2",
+    "joblib>=1.4.2",
+    "peft>=0.15.2",
+    "timm>=1.0.15",
+]
+
+# Not installed by uv (pathway selection only): plink2, regenie, and PascalX (separate environment, see README).
+
+[tool.uv]
+package = false
